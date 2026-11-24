@@ -6,6 +6,7 @@
 // 只决定外面空状态 / 失败态怎么落位、留多少白。
 
 import { recentEntry, MAX_RECENT } from './recent.js';
+import { isRepoAuth, REPO_AUTH_SHORT, REPO_AUTH_HINT } from './repo-auth.js';
 
 // 空状态主提示（设计任务书 §4.5 / 视觉规范 §7.4）：一句，直说，不喊口号、不用感叹号，
 // 不交代「只存在这台设备」。第一次用一条记录都没有时这句话仍在，配适当留白。
@@ -17,6 +18,8 @@ export const READ_COPY = {
   pending: '文件名单还在加载…',                 // R-2 名单未到：中性「还没问到」说明
   missing: '这篇不在了，可能被改名或删掉了',     // R-3 / E-4 定稿字面
   offline: '连不上服务端，暂时读不到这篇，恢复联网后再试', // R-4 连不上
+  // R-5 服务端到仓库那一跳断了（#75）：和 R-4 相反的方向，绝不许说成同一件事
+  repoAuth: REPO_AUTH_SHORT + '：服务端令牌可能已过期，暂时读不到这篇',
 };
 export const INVALID_LABEL = '已失效';
 export const REMOVE_LABEL = '从列表里去掉';
@@ -39,11 +42,15 @@ export function escapeHtml(s) {
 }
 
 /**
- * 阅读态读失败的三档（工单第 5 条）：要密码 / 这篇不在了 / 连不上，互不冒充。
- * 与 recent.js 的 classifyProbe 不是同一把尺：那边判「在 / 不在 / 问不到」，
+ * 阅读态读失败的四档（工单第 5 条 + #75）：要密码 / 这篇不在了 / 连不上 / 连不上仓库，
+ * 互不冒充。与 recent.js 的 classifyProbe 不是同一把尺：那边判「在 / 不在 / 问不到」，
  * 这边还要把 401 单独拆出来，好让解锁框说话、背后不喊没连上。
+ *
+ * 「连不上服务端」和「连不上你的仓库」是两个方向：前者是手机到服务端，后者是服务端到
+ * 仓库平台。**先判后一档**——它带的是 502，落到别的分支就会被说成「连不上服务端」。
  */
 export function classifyReadError(err) {
+  if (isRepoAuth(err)) return 'repoAuth';
   if (err && (err.auth === true || err.status === 401)) return 'password';
   if (err && (err.notFound === true || err.status === 404)) return 'missing';
   return 'offline';
@@ -103,10 +110,11 @@ export function emptyStateHtml({ recents = [], invalid = [] } = {}) {
  *      滚动位置与声明区展开态由那处自带。本模块不碰它，正文渲染结果才逐字节一致。
  *  R-3 missing：明说「这篇不在了」，给一条回到空状态的路。
  *  R-4 offline：明说「连不上」，给重试（带着原来那篇的路径）。
+ *  R-5 repoAuth：明说「连不上你的仓库」——不是手机网络的问题，下一句指到令牌（#75）。
  *  R-4 password：返回空串 —— 要密码由 api.js 派发 need-password 弹解锁框，
  *      背后不落任何失败文案、不再喊一句没连上。
  *
- * @param {'loading'|'missing'|'offline'|'password'} kind
+ * @param {'loading'|'missing'|'offline'|'repoAuth'|'password'} kind
  * @param {{path?:string}} opts
  * @returns {string} HTML
  */
@@ -121,6 +129,15 @@ export function readingStateHtml(kind, { path = '' } = {}) {
   if (kind === 'missing') {
     return '<section class="read-state read-failure read-missing">' +
       '<p class="read-msg">' + READ_COPY.missing + '</p>' + back +
+      '</section>';
+  }
+  if (kind === 'repoAuth') {
+    // 重试照样给：换了令牌之后这一下就该通，不用人退出去重开
+    return '<section class="read-state read-failure read-repo-auth">' +
+      '<p class="read-msg">' + READ_COPY.repoAuth + '</p>' +
+      '<p class="read-hint">' + REPO_AUTH_HINT + '</p>' +
+      '<button class="read-retry" data-read-retry="' + escapeHtml(path) + '">重试</button>' +
+      back +
       '</section>';
   }
   return '<section class="read-state read-failure read-offline">' +

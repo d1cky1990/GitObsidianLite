@@ -81,6 +81,34 @@ for (const [name, env, reply] of [
   });
 }
 
+/* ---------------- 上游拒绝鉴权：不能沿用 401（#75） ---------------- */
+
+test('上游 401（令牌过期）→ 502 + repoAuth：401 这个号码归「访问密码」，不能共用', async (t) => {
+  stubFetch(t, [{
+    match: () => true,
+    reply: () => ({ status: 401, body: { message: '401 Unauthorized: Access token is expired' } }),
+  }]);
+  const resp = await handleApi(new Request('http://x/api/head'), ENV_GITEE);
+  assert.equal(resp.status, 502, '沿用 401 的话，前端会去弹解锁框，人怎么输密码都不会对');
+  const body = await resp.json();
+  assert.equal(body.repoAuth, true);
+  assert.equal(body.auth, undefined, 'auth 这一位是给访问密码的，绝不能借来用');
+});
+
+test('上游 403（权限不足 / 被平台临时限制）同样归 repoAuth', async (t) => {
+  stubFetch(t, [{ match: () => true, reply: () => ({ status: 403, body: { message: 'Forbidden' } }) }]);
+  const resp = await handleApi(new Request('http://x/api/head'), ENV_GITHUB);
+  assert.equal(resp.status, 502);
+  assert.equal((await resp.json()).repoAuth, true);
+});
+
+test('上游 500 不归 repoAuth：那是对方自己出错，不是令牌的事', async (t) => {
+  stubFetch(t, [{ match: () => true, reply: () => ({ status: 500, body: { message: 'boom' } }) }]);
+  const resp = await handleApi(new Request('http://x/api/head'), ENV_GITEE);
+  assert.equal(resp.status, 500);
+  assert.equal((await resp.json()).repoAuth, undefined);
+});
+
 /* ---------------- 路径不存在 ---------------- */
 
 test('读一个不存在的路径 → 404 + notFound（Gitee 的 200+[] 也得当不存在）', async (t) => {

@@ -93,7 +93,22 @@ function repoFailure(e, overrides = {}) {
   if (e.kind === KIND.CONFLICT) return json({ error: message, conflict: true }, 409);
   if (e.kind === KIND.EXISTS) return json({ error: message, exists: true }, 409);
   if (e.kind === KIND.NOT_FOUND) return json({ error: message, notFound: true }, 404);
+  if (isRepoAuthFailure(e)) {
+    // **不能沿用 401**：那个号码在本应用里归「访问密码」，前端要靠它弹解锁框。
+    // 两个意思共用 401，界面就只能猜——#75 猜成了「连不上服务端」，人跑去换网络了。
+    // 502 说的是实话：本服务是活的，是它背后那一跳（服务端 → 仓库平台）没通。
+    return json({ error: '仓库平台拒绝了服务端的请求（令牌失效或权限不足）', repoAuth: true }, 502);
+  }
   return json({ error: message }, e.status || 500);
+}
+
+/**
+ * 上游拒绝鉴权：令牌过期 / 被撤销（401），或权限不足 / 被平台临时限制（403）。
+ * 403 三种原因分不干净（GitHub 的限速也是 403、Gitee 的 WAF 也是），但下一步都指向
+ * 「看令牌、或过一会儿再试」，与「检查网络」完全不同——所以合成一档，不细拆。
+ */
+function isRepoAuthFailure(e) {
+  return e.kind === KIND.UPSTREAM && (e.status === 401 || e.status === 403);
 }
 
 /**

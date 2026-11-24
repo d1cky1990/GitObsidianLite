@@ -422,7 +422,18 @@ test('renderTreeHtml：断网明说连不上 + 重试，不说没有笔记、不
   assert.doesNotMatch(html, /<(button|a)[^>]*tree-row/);
 });
 
-test('renderTreeHtml：就绪态画树行、两个状态块都收起', () => {
+test('renderTreeHtml：#75 令牌失效说「连不上你的仓库」，与「连不上服务端」互不冒充', () => {
+  const html = renderTreeHtml({ status: 'repoAuth', tree: buildTree(['a.md']) });
+  // 四个块常驻 DOM、只切 hidden，所以判「用户看到哪一屏」只能看哪块没 hidden
+  assert.match(html, /data-tree-status="repoAuth"(?![^>]*hidden)/, '这一块可见');
+  assert.match(html, /data-tree-status="offline"[^>]*hidden/, '「连不上服务端」那块必须藏着');
+  assert.match(html, /data-tree-status="loading"[^>]*hidden/);
+  assert.match(html, /连不上你的仓库/);
+  assert.match(html, /令牌/, '下一步指向令牌');
+  assert.doesNotMatch(html, /<(button|a)[^>]*tree-row/, '不画空树');
+});
+
+test('renderTreeHtml：就绪态画树行、三个状态块都收起', () => {
   const html = renderTreeHtml({
     status: 'ready', tree: buildTree(['日记/a.md', 'c.md']), collapsed: new Set(),
     currentPath: '日记/a.md', selectedFolder: '日记', selectionMade: true,
@@ -432,15 +443,16 @@ test('renderTreeHtml：就绪态画树行、两个状态块都收起', () => {
   assert.match(html, /data-tree-current="1"/);
   assert.match(html, /data-tree-status="loading"[^>]*hidden/);
   assert.match(html, /data-tree-status="offline"[^>]*hidden/);
+  assert.match(html, /data-tree-status="repoAuth"[^>]*hidden/);
   assert.match(html, /<div class="tree-rows">/, '就绪态树行容器可见');
 });
 
-test('renderTreeHtml：加载↔就绪切换时三个容器始终常驻，不增删节点不闪', () => {
+test('renderTreeHtml：加载↔就绪切换时四个容器始终常驻，不增删节点不闪', () => {
   const loading = renderTreeHtml({ status: 'loading', tree: [] });
   const ready = renderTreeHtml({ status: 'ready', tree: buildTree(['a.md']) });
   const blocks = (h) => (h.match(/data-tree-status="|class="tree-rows"/g) || []);
-  assert.equal(blocks(loading).length, 3);
-  assert.equal(blocks(ready).length, 3, '两态容器数量一致，只切 hidden');
+  assert.equal(blocks(loading).length, 4);
+  assert.equal(blocks(ready).length, 4, '两态容器数量一致，只切 hidden');
   assert.match(loading, /<div class="tree">/);
   assert.match(ready, /<div class="tree">/);
 });
@@ -516,6 +528,18 @@ test('onOffline：明说连不上 + 重试，不画空树、不拿过期名单�
   assert.doesNotMatch(html, /<(button|a)[^>]*tree-row/);
 });
 
+test('onOffline：带 repoAuth 的错误进「连不上你的仓库」那一档，不混进断网态（#75）', () => {
+  const { ctl, doc } = makeCtl();
+  ctl.onReady();
+  ctl.onOffline({ repoAuth: true, status: 502 });
+  assert.equal(ctl.model.status, 'repoAuth');
+  assert.deepEqual(ctl.model.tree, [], '照样清掉名单，不拿过期名单硬画');
+  const html = doc._nodes['tree-view'].innerHTML;
+  assert.match(html, /连不上你的仓库/);
+  assert.match(html, /data-tree-status="repoAuth"(?![^>]*hidden)/, '这一屏说的是仓库那一跳');
+  assert.match(html, /data-tree-status="offline"[^>]*hidden/, '断网那块藏着，别让人看到「恢复联网」');
+});
+
 test('refreshTree：写后就地重建全库名单，成功后树立刻是新世界，不等切后台', async () => {
   let paths = ['旧/a.md'];
   let reloads = 0;
@@ -543,6 +567,19 @@ test('refreshTree：重拉失败进断网态，不拿过期名单硬画', async 
   await new Promise((r) => setImmediate(r));
   assert.equal(ctl.model.status, 'offline');
   assert.match(doc._nodes['tree-view'].innerHTML, /连不上/);
+  assert.doesNotMatch(doc._nodes['tree-view'].innerHTML, /旧/);
+});
+
+test('refreshTree：重拉撞上令牌失效时进 repoAuth 档，不冒充断网（#75）', async () => {
+  const { ctl, doc } = makeCtl({
+    getNotePaths: () => ['旧/a.md'],
+    reloadIndex: () => Promise.reject({ repoAuth: true, status: 502 }),
+  });
+  ctl.onReady();
+  ctl.refreshTree();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(ctl.model.status, 'repoAuth');
+  assert.match(doc._nodes['tree-view'].innerHTML, /连不上你的仓库/);
   assert.doesNotMatch(doc._nodes['tree-view'].innerHTML, /旧/);
 });
 

@@ -89,6 +89,7 @@ import {
   EDIT_COPY, SAVE_COPY,
 } from './editor-guard.js';
 import { initViewport } from './viewport.js';
+import { REPO_AUTH_SHORT } from './repo-auth.js';
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
@@ -344,7 +345,7 @@ function repaintWithIndex() {
 // 请求都问不到（= 断网）时，手上那份可能已经过期：搜得到的东西可能早被改名、删掉了。
 // 所以宁可保守，整个搜索先不给结果——不展示可能过时的名单，与「不许把不知道说成没有」
 // 是同一条规矩。断网不删任何东西，恢复联网再搜就是了。
-let onlineCache = { at: 0, ok: false };
+let onlineCache = { at: 0, ok: false, repoAuth: false };
 // 「在线」可以信 15 秒；「离线」只信 3 秒——刚恢复网络的人回头再搜一次，不该被上一秒的
 // 失败结论挡在门外。这两个数不一样是有意的。
 const ONLINE_TTL_OK = 15000;
@@ -352,14 +353,15 @@ const ONLINE_TTL_FAIL = 3000;
 
 async function checkOnline() {
   const ttl = onlineCache.ok ? ONLINE_TTL_OK : ONLINE_TTL_FAIL;
-  if (onlineCache.at && Date.now() - onlineCache.at < ttl) return onlineCache.ok;
+  if (onlineCache.at && Date.now() - onlineCache.at < ttl) return onlineCache;
   try {
     await listHead();
-    onlineCache = { at: Date.now(), ok: true };
+    onlineCache = { at: Date.now(), ok: true, repoAuth: false };
   } catch (e) {
-    onlineCache = { at: Date.now(), ok: false };
+    // 问不到也分方向（#75）：repoAuth = 服务端活着，是它到仓库那一跳断了
+    onlineCache = { at: Date.now(), ok: false, repoAuth: !!(e && e.repoAuth === true) };
   }
-  return onlineCache.ok;
+  return onlineCache;
 }
 
 /* ---------- 结果 ---------- */
@@ -377,7 +379,13 @@ function renderResults() {
   if (!q) return '';
   // 断网 / 还没问清网络：**不出结果**，也不说「没找到」——那会把一次网络故障说成没有这篇笔记
   if (state.online === null) return '<div class="res-status dim">正在确认网络…</div>';
-  if (state.online === false) return '<div class="res-status dim">连不上服务端，搜索暂时用不了。恢复联网后再试。</div>';
+  if (state.online === false) {
+    // 两个方向分开说（#75）：令牌过期时让人去查网络，等于指错路
+    const text = state.onlineReason === 'repoAuth'
+      ? REPO_AUTH_SHORT + '，搜索暂时用不了'
+      : '连不上服务端，搜索暂时用不了。恢复联网后再试。';
+    return '<div class="res-status dim">' + text + '</div>';
+  }
 
   // 只有一组结果，就不必再挂一个分组标题当空壳——列表本身已经说明它是什么
   const titles = wikilinkIndex ? searchTitles(wikilinkIndex.notePaths, q) : [];
@@ -446,13 +454,14 @@ function onQueryChanged() {
   if (!normalizeQuery(state.query)) { state.online = null; render(); return; }
   render();
   (async () => {
-    const ok = await checkOnline();
+    const online = await checkOnline();
     if (seq !== searchSeq) return;
-    state.online = ok;
+    state.online = online.ok;
+    state.onlineReason = online.ok ? '' : (online.repoAuth ? 'repoAuth' : '');
     // 名单没到就顺手催一次。失败过的那次会把 promise 清掉，所以这是一次真的重试——
     // 不然断网时打开的那一页，恢复联网后搜索会一直空着（名单永远停在中性态）。
     // 只在确认在线时催：离线时每个字都去拉一遍清单，是把一次故障放大成无数次。
-    if (ok && !wikilinkIndex) ensureIndex().catch(() => {});
+    if (online.ok && !wikilinkIndex) ensureIndex().catch(() => {});
     if (seq !== searchSeq) return;
     render();
   })();
@@ -606,11 +615,13 @@ const state = {
   // ---- 搜索（#33） ----
   query: '', // 搜索框里的词（空 = 正常翻目录）
   online: null, // null = 还没问过；true / false = 那次很轻的版本身份请求的结果
+  // 那次请求失败时是哪一种：'' = 真连不上服务端；'repoAuth' = 服务端连不上你的仓库（令牌，#75）
+  onlineReason: '',
   pendingHit: null, // { path, query } —— 刚点的搜索结果，打开后要滚到命中那一段
   hitMark: null, // 已经滚过去的那处，补渲染时要把它画回来
 
   // ---- #64 空状态与阅读态失败落位 ----
-  readState: null, // { kind:'loading'|'missing'|'offline', path } —— R-1 加载 / R-3 / R-4 落位；null = 正常阅读
+  readState: null, // { kind:'loading'|'missing'|'offline'|'repoAuth', path } —— R-1 加载 / R-3 / R-4 / R-5 落位；null = 正常阅读
   emptyActive: false, // 没打开笔记时正文区显示空状态（出现那一刻后台核对最近打开）
 };
 
@@ -1687,10 +1698,11 @@ async function recheckRepo() {
   try {
     head = await listHead();
   } catch (e) {
-    onlineCache = { at: Date.now(), ok: false }; // 身份都问不到 = 断网，搜索跟着停
+    // 身份都问不到 = 断网，搜索跟着停；但令牌过期时服务端是活的（#75），方向要留住
+    onlineCache = { at: Date.now(), ok: false, repoAuth: !!(e && e.repoAuth === true) };
     return;
   }
-  onlineCache = { at: Date.now(), ok: true };
+  onlineCache = { at: Date.now(), ok: true, repoAuth: false };
   if (head.sha === lastHead) return;
   lastHead = head.sha;
   ensureIndex({ force: true }).catch(() => {}); // 清单变了要重建
@@ -1847,7 +1859,7 @@ const treeCtl = initTree({
 // 冷启动 T-1/T-2、版本号变了全量重拉、断网 T-3：都挂在 ensureIndex 的那份
 // promise 上。底部已预热过，同一份 promise 直接复用，不重复发请求。
 function watchTreeIndex(p) {
-  Promise.resolve(p).then(() => treeCtl.onReady(), () => treeCtl.onOffline());
+  Promise.resolve(p).then(() => treeCtl.onReady(), (err) => treeCtl.onOffline(err));
 }
 watchTreeIndex(ensureIndex());
 

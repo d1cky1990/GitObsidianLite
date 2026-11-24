@@ -90,15 +90,19 @@ test('escapeHtml：五种字符都转义', () => {
     '&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;');
 });
 
-/* ---------- 阅读态失败分档：三档互不冒充 ---------- */
+/* ---------- 阅读态失败分档：四档互不冒充 ---------- */
 
-test('classifyReadError：要密码 / 这篇不在了 / 连不上，三档互不冒充', () => {
+test('classifyReadError：要密码 / 这篇不在了 / 连不上 / 连不上仓库，四档互不冒充', () => {
   assert.equal(classifyReadError({ auth: true, status: 401 }), 'password');
   assert.equal(classifyReadError({ status: 401 }), 'password', '401 一律当作要密码');
   assert.equal(classifyReadError({ notFound: true, status: 404 }), 'missing');
   assert.equal(classifyReadError({ status: 404 }), 'missing');
   assert.equal(classifyReadError({ status: 500 }), 'offline', '服务端报错 ≠ 这篇不在了');
   assert.equal(classifyReadError(new TypeError('Failed to fetch')), 'offline', '断网 = 连不上');
+  // #75：服务端到仓库那一跳断了（502 + repoAuth），**不许**落进「连不上服务端」
+  assert.equal(classifyReadError({ repoAuth: true, status: 502 }), 'repoAuth');
+  assert.equal(classifyReadError({ repoAuth: true, status: 502, auth: false }), 'repoAuth',
+    'repoAuth 优先于 401/500 那些按号码判的分档');
 });
 
 test('readingStateHtml(loading)：R-1 一小段加载，不是空白、不整屏骨架乱跳', () => {
@@ -132,6 +136,17 @@ test('readingStateHtml(password)：要密码直接弹解锁框，背后不喊没
   assert.equal(html, '', '要密码这一档不落任何阅读失败文案');
   assert.ok(!html.includes('连不上'), '不在解锁框背后再喊一句没连上');
   assert.ok(!html.includes('不在了'));
+});
+
+test('readingStateHtml(repoAuth)：R-5 说「连不上你的仓库」并指向令牌，不让人去查网络（#75）', () => {
+  const html = readingStateHtml('repoAuth', { path: '日记/a.md' });
+  assert.match(html, /read-repo-auth/);
+  assert.ok(html.includes('连不上你的仓库'));
+  assert.ok(html.includes('令牌'), '下一步指向令牌');
+  assert.ok(html.includes('不是手机网络的问题'), '这次踩过：人真去换过网络、开关过梯子');
+  assert.ok(!html.includes('连不上服务端'), '两个方向不互相冒充');
+  assert.ok(!html.includes('恢复联网'), '这不是网络问题');
+  assert.ok(html.includes('data-read-retry="日记/a.md"'), '换了令牌之后这一下就该通');
 });
 
 test('READ_COPY：三档文案两两不同，语气合规；R-2 中性态与失败态分得开', () => {

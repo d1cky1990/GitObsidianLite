@@ -28,6 +28,9 @@ async function api(path, opts = {}) {
     err.remote = data.remote;
     err.exists = data.exists;      // 新建撞名
     err.notFound = data.notFound;  // 要动的东西已经不在了
+    // 服务端到仓库那一跳断了（令牌过期 / 权限不足）。**不是**「连不上服务端」——
+    // 这两句话的下一步相反，各处的失败分档靠这一位分岔（#75，文案在 repo-auth.js）。
+    err.repoAuth = data.repoAuth === true;
     throw err;
   }
   return data;

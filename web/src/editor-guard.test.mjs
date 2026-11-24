@@ -151,7 +151,16 @@ test('classifyEditRead：要密码时不进编辑、也不在解锁框背后再�
   assert.equal(v.enterEdit, false);
 });
 
-test('classifyEditRead：五种结果都带 enterEdit（只有 unchanged / updated 放行）', () => {
+test('classifyEditRead：令牌失效（502+repoAuth）说「连不上你的仓库」，不进编辑（#75）', () => {
+  const e = new Error('502'); e.repoAuth = true; e.status = 502;
+  const v = classifyEditRead({ err: e, fresh: null, currentSha: 's1' });
+  assert.equal(v.kind, 'repoAuth');
+  assert.equal(v.enterEdit, false, '读不到最新版就不进编辑——写下的字会在保存那一刻丢');
+  assert.ok(v.message.includes('连不上你的仓库'));
+  assert.ok(!v.message.includes('恢复联网'), '方向说反了');
+});
+
+test('classifyEditRead：六种结果都带 enterEdit（只有 unchanged / updated 放行）', () => {
   const fresh = { sha: 's1', content: 'x' };
   assert.equal(classifyEditRead({ fresh, currentSha: 's1' }).enterEdit, true);
   assert.equal(classifyEditRead({ fresh: { sha: 's2' }, currentSha: 's1' }).enterEdit, true);
@@ -181,6 +190,15 @@ test('classifySaveError：连不上 / 这篇不在了各说各的，都不许说
 
   const server = new Error('500'); server.status = 500;
   assert.equal(classifySaveError(server).kind, 'offline', '服务端 5xx 归「连不上」');
+});
+
+test('classifySaveError：令牌失效（502+repoAuth）不落进「连不上」，说清是仓库那一跳（#75）', () => {
+  const e = new Error('502'); e.repoAuth = true; e.status = 502;
+  const v = classifySaveError(e);
+  assert.equal(v.kind, 'repoAuth', '502 会被 ≥500 那条吞掉，所以判定顺序必须在它前面');
+  assert.ok(v.message.includes('连不上你的仓库'));
+  assert.ok(!v.message.includes('恢复联网'));
+  assert.ok(!v.message.includes('冲突'), '绝不冒充冲突');
 });
 
 test('classifySaveError：其它失败用原话，要密码不背后喊；带 conflict 但没 remote 不算冲突', () => {

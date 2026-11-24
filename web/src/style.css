@@ -758,14 +758,16 @@ mark.search-hit { background: var(--color-selection); color: var(--color-text); 
    #62 目录树（只追加，不改上面已有规则）
    ========================================================================== */
 
-/* 加载 / 断网 / 树行三块常驻同一个 .tree，只切 hidden，切换不产生布局跳动 */
+/* 加载 / 断网 / 连不上仓库 / 树行四块常驻同一个 .tree，只切 hidden，切换不产生布局跳动 */
 .tree { min-height: 100%; }
 .tree-status { padding: var(--space-4) var(--space-3); }
 .tree-status-title { margin: 0 0 var(--space-1); font-size: 15px; font-weight: 500; color: var(--color-text); }
 .tree-status-sub { margin: 0 0 var(--space-4); font-size: 13px; color: var(--color-text-secondary); }
 /* 两条固定高度的浅色占位：静态、不加 shimmer / 闪烁动画 */
 .tree-skeleton { height: 44px; margin-bottom: var(--space-2); border-radius: var(--radius-sm); background: var(--color-hover); }
-.tree-offline .tree-status-title { color: var(--color-warning); }
+/* 两种失败同为 warning：都是「暂时读不到、可重试」，区别只在文案说的是哪一跳（#75） */
+.tree-offline .tree-status-title,
+.tree-repo-auth .tree-status-title { color: var(--color-warning); }
 .tree-retry {
   min-height: 44px; padding: var(--space-2) var(--space-4);
   font-family: inherit; font-size: 15px; font-weight: 500;
@@ -855,7 +857,7 @@ mark.search-hit { background: var(--color-selection); color: var(--color-text); 
   font-size: 12px; line-height: 18px; color: var(--color-danger);
 }
 
-/* 阅读态：R-1 一小段加载；R-3 / R-4 落位。R-2 的中性占位由插件产出，见下面复核。 */
+/* 阅读态：R-1 一小段加载；R-3 / R-4 / R-5 落位。R-2 的中性占位由插件产出，见下面复核。 */
 .read-state {
   max-width: 784px; margin-inline: auto;
   padding: var(--space-10) var(--space-5);
@@ -864,6 +866,13 @@ mark.search-hit { background: var(--color-selection); color: var(--color-text); 
 .read-msg { font-size: 17px; line-height: 1.85; margin: 0 0 var(--space-5); }
 .read-loading .read-msg { color: var(--color-text-secondary); } /* 静态一小段，不整屏骨架 */
 .read-offline .read-msg { color: var(--color-warning); }         /* 连不上用 warning，不是 danger */
+.read-repo-auth .read-msg { color: var(--color-warning); }       /* 连不上你的仓库：同为 warning（#75） */
+/* R-5 的第二句：把「不是手机网络」说掉，字号退一档，别和主句抢 */
+.read-repo-auth .read-hint {
+  margin: calc(-1 * var(--space-3)) 0 var(--space-5);
+  font-family: var(--font-ui); font-size: 13px; line-height: 1.7;
+  color: var(--color-text-secondary);
+}
 .read-retry {
   min-height: 44px; padding: var(--space-2) var(--space-4); margin-right: var(--space-3);
   background: var(--color-accent); color: var(--color-on-accent);

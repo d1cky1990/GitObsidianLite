@@ -9,10 +9,14 @@
 // 单测用 createEditorGuard(假依赖) 把每条分支走一遍。DOM 交互、真输入法组字、
 // 可见视口、明暗两套视觉留真浏览器 / 真机（wave2-brief「测试接缝」）。
 
+import { isRepoAuth, REPO_AUTH_SHORT } from './repo-auth.js';
+
 /** 逐字定过的文案集中一处（design-brief 附录 C），HTML 与提示都读它，别散进分支。 */
 export const EDIT_COPY = Object.freeze({
   updated: '远端已更新，已自动加载最新内容',
   unreadable: '连不上，读不到最新内容',
+  // 服务端到仓库那一跳断了（#75）：不是手机网络，别让人去折腾网络
+  repoAuth: REPO_AUTH_SHORT + '，读不到最新内容',
   gone: '这篇在远端已经不在了',
   discard: '放弃改动？',
   lockedHint: '先保存或取消，再看别的',
@@ -24,6 +28,7 @@ export const SAVE_COPY = Object.freeze({
   merged: '合并已保存',
   unresolved: '还有差异未处理',
   offline: '连不上，没保存上',
+  repoAuth: REPO_AUTH_SHORT + '，没保存上',  // #75：方向相反的另一种失败
   gone: '这篇不在了，没保存上',
   other: '没保存上',
 });
@@ -56,6 +61,8 @@ export function discardDecision({ dirty = false, confirmed = false } = {}) {
  */
 export function classifyEditRead({ err = null, fresh = null, currentSha = '' } = {}) {
   if (err) {
+    // 服务端到仓库那一跳断了：说清方向，别归进「连不上」（#75）。要密码那条仍归 auth
+    if (isRepoAuth(err)) return { kind: 'repoAuth', fresh: null, message: EDIT_COPY.repoAuth, enterEdit: false };
     // 要密码：api.js 已派发 need-password 弹解锁框，背后不再喊「连不上」
     if (err.auth) return { kind: 'auth', fresh: null, message: '', enterEdit: false };
     if (err.notFound) return { kind: 'gone', fresh: null, message: EDIT_COPY.gone, enterEdit: false };
@@ -81,6 +88,8 @@ export function classifySaveError(e) {
   if (err.conflict && err.remote) {
     return { kind: 'conflict', remote: err.remote, message: '' };
   }
+  // 必须排在下面那条 5xx 之前：这一档带的是 502，掉进 offline 就又说成「连不上」了
+  if (isRepoAuth(err)) return { kind: 'repoAuth', message: SAVE_COPY.repoAuth };
   if (err.notFound) return { kind: 'gone', message: SAVE_COPY.gone };
   if (err.auth) return { kind: 'auth', message: '' };
   // fetch 抛的 TypeError 没有 status；5xx 也归「连不上」。两者都不是冲突

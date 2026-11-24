@@ -8,6 +8,7 @@
 // 纯函数；DOM 接线层注入假依赖，node 无 document 时安全退化为 no-op。
 
 import { icon } from './icons.js';
+import { isRepoAuth, REPO_AUTH_SHORT, REPO_AUTH_HINT } from './repo-auth.js';
 
 // 模块级 controller 与未接线时的兜底值见下方「状态机与跨票接口」段。
 const MD_EXT = /\.md$/i;
@@ -351,19 +352,34 @@ function offlineBlock(active) {
 }
 
 /**
- * 完整树容器。加载 / 失败 / 树行三个容器自始至终常驻同一块 .tree，按 status
+ * 服务端连不上你的仓库（#75）：和上面那个方向相反，副文第一句就把「不是你的网络」说掉。
+ * 重试照样给——换完令牌这一下就该通，不用退出去重开。
+ */
+function repoAuthBlock(active) {
+  return '<div class="tree-status tree-repo-auth" data-tree-status="repoAuth"' + (active ? '' : ' hidden') + '>'
+    + '<p class="tree-status-title">' + REPO_AUTH_SHORT + '</p>'
+    + '<p class="tree-status-sub">' + REPO_AUTH_HINT + '</p>'
+    + '<button type="button" class="tree-retry" data-tree-retry>重试</button>'
+    + '</div>';
+}
+
+/**
+ * 完整树容器。加载 / 失败 / 树行四个容器自始至终常驻同一块 .tree，按 status
  * 只切 hidden——冷启动、版本号变了全量重拉都不增删节点，不会有布局跳动。
- * 加载用静态文字 + 两条固定高度浅色占位，不闪烁、不画空树；断网明说连不上
- * 并给重试，不说「没有笔记」、不拿过期名单硬画。
+ * 加载用静态文字 + 两条固定高度浅色占位，不闪烁、不画空树；两种失败分开说：
+ * 服务端连不上（断网）/ 服务端连不上你的仓库（令牌 #75），都明说、都给重试，
+ * 不说「没有笔记」、不拿过期名单硬画。
  */
 export function renderTreeHtml(model) {
   const m = model || {};
-  const status = m.status === 'ready' || m.status === 'offline' ? m.status : 'loading';
+  const ok = m.status === 'ready' || m.status === 'offline' || m.status === 'repoAuth';
+  const status = ok ? m.status : 'loading';
   const rows = Array.isArray(m.rows) ? m.rows : flattenVisible(m.tree || [], m);
   const body = status === 'ready' ? rows.map(rowHtml).join('') : '';
   return '<div class="tree">'
     + loadingBlock(status === 'loading')
     + offlineBlock(status === 'offline')
+    + repoAuthBlock(status === 'repoAuth')
     + '<div class="tree-rows"' + (status === 'ready' ? '' : ' hidden') + '>' + body + '</div>'
     + '</div>';
 }
@@ -441,8 +457,10 @@ export function createTreeController(deps) {
     paint();
     autoScrollIfNeeded();
   }
-  function onOffline() {
-    model.status = 'offline';
+  function onOffline(err) {
+    // 两个方向分开说（#75）：fetch 抛错 / 5xx 是「服务端连不上」；
+    // 502+repoAuth 是「服务端连不上你的仓库」——后者让人去换令牌，不是去折腾网络
+    model.status = isRepoAuth(err) ? 'repoAuth' : 'offline';
     model.tree = [];          // 不画空树、不拿过期名单硬画
     model.notePaths = [];
     paint();
@@ -451,7 +469,7 @@ export function createTreeController(deps) {
     // #66 写成功后只调这里：重建全库名单并让侧栏树立刻反映新世界。
     onLoading();
     if (!reloadIndex) { onReady(); return; }
-    Promise.resolve(reloadIndex()).then(() => onReady(), () => onOffline());
+    Promise.resolve(reloadIndex()).then(() => onReady(), (err) => onOffline(err));
   }
   function getSelectedFolder() { return model.selectedFolder; }
   function setSelectedFolder(path) {
