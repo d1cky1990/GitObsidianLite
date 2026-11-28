@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import {
   SIDEBAR_BREAKPOINT, SIDEBAR_VIEWS, shellHtml, mountShell, showSidebarView, initLayout,
+  ACTIONS_HEIGHT_VAR, trackActionsHeight,
 } from './layout.js';
 
 test('断点是 900px，接线入口齐，三块内容名固定', () => {
@@ -119,4 +120,53 @@ test('三块内容切换只切 hidden、不换节点，未知名回落树', () =
   assert.equal(showSidebarView('bogus', doc), 'tree');
   assert.equal(tree.hidden, false);
   assert.equal(search.hidden, true);
+});
+
+/* ---------- #77：动作区实测高度 → --actions-h ---------- */
+
+/** 假的 #edit-actions：只提供量高要用的那一件事。 */
+function mockActionsDoc(heightRef) {
+  const writes = [];
+  const doc = {
+    getElementById: (id) => (id === 'edit-actions'
+      ? { hidden: false, getBoundingClientRect: () => ({ height: heightRef.v }) }
+      : null),
+    documentElement: { style: { setProperty: (k, v) => writes.push([k, v]) } },
+    _writes: writes,
+  };
+  return doc;
+}
+
+test('#77 动作区有多高就写多高；收起时归零，只写 --actions-h 这一个变量', () => {
+  const ref = { v: 63 };
+  const doc = mockActionsDoc(ref);
+  const sync = trackActionsHeight(doc);
+
+  assert.equal(typeof sync, 'function');
+  assert.equal(ACTIONS_HEIGHT_VAR, '--actions-h');
+  assert.deepEqual(doc._writes.at(-1), ['--actions-h', '63px'], '阅读态一颗按钮的高度要如实写下来');
+
+  // 编辑态两颗按钮、底部安全区：高度变了，变量跟着变（不是写死的 128 / 63）
+  ref.v = 71.5;
+  sync();
+  assert.deepEqual(doc._writes.at(-1), ['--actions-h', '71.5px'], '小数不许擅自取整');
+
+  // 收起（动作区 hidden → 量到 0）：正文整屏可用，不留一条没人用的白
+  ref.v = 0;
+  sync();
+  assert.deepEqual(doc._writes.at(-1), ['--actions-h', '0px']);
+
+  // 量不到 / 量出怪数（NaN、负数）也归零，别把 NaN 写进样式
+  for (const bad of [Number.NaN, -12, undefined]) {
+    ref.v = bad;
+    sync();
+    assert.deepEqual(doc._writes.at(-1), ['--actions-h', '0px'], '怪数归零：' + String(bad));
+  }
+
+  assert.ok(doc._writes.every(([k]) => k === ACTIONS_HEIGHT_VAR), '只许写 --actions-h，不碰别的变量');
+});
+
+test('#77 没有骨架节点（或没有 document）时安全退化，不抛', () => {
+  assert.equal(trackActionsHeight({}), null);
+  assert.equal(trackActionsHeight({ getElementById: () => null, documentElement: { style: { setProperty() {} } } }), null);
 });

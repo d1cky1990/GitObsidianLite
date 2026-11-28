@@ -95,6 +95,43 @@ export function mountShell(host) {
   return typeof el.querySelector === 'function' ? el.querySelector('#app') : null;
 }
 
+/** #77 写到 :root 的 CSS 变量名：#app 按它让开底部那一块。 */
+export const ACTIONS_HEIGHT_VAR = '--actions-h';
+
+/**
+ * #77：把动作区的**实测**高度写进 --actions-h，供 #app 让出底部。
+ *
+ * 为什么量、不写死：动作区是 position:fixed，不占文档流；它有多高取决于里面是
+ * 一个按钮还是两个、底部安全区多大、字号缩放多少——写死一个数字，换个机型就会
+ * 差一截（这也正是 128px 那笔旧账的来路）。收起时（hidden）量到 0，正文就整屏
+ * 可用，不留一条没人用的白。
+ *
+ * 只写一个 CSS 变量：不 render、不换任何输入框节点（§6 第 1 条）。
+ * 返回同步函数便于调用方当场补一次；没有 ResizeObserver 的老环境退化为
+ * 窗口 resize 时重算，不会抛。
+ */
+export function trackActionsHeight(doc) {
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  if (!d || typeof d.getElementById !== 'function') return null;
+  const host = d.getElementById('edit-actions');
+  const root = d.documentElement;
+  if (!host || !root || !root.style || typeof root.style.setProperty !== 'function') return null;
+
+  const sync = () => {
+    const h = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect().height : 0;
+    root.style.setProperty(ACTIONS_HEIGHT_VAR, (Number.isFinite(h) && h > 0 ? h : 0) + 'px');
+    return h;
+  };
+  sync();
+
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(sync).observe(host);
+  } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', sync);
+  }
+  return sync;
+}
+
 /**
  * 三块内容切换：只切 hidden，不增删节点（搜索框与各容器已填内容都不重建）。
  * 未知名回落到 tree。doc 可注入，便于单测。
@@ -125,6 +162,10 @@ export function initLayout(deps = {}) {
   const app = mountShell();
   applyTheme(); // 主程序启动后读同一份记录；与 index.html 内联脚本互为镜像
   if (!app || typeof document === 'undefined') return null;
+
+  // #77：动作区一露头 / 一改高（阅读态一颗「编辑」、编辑态两颗；加了底部安全区），
+  // 就把它的高度写到 --actions-h，正文据此让位。与上面的侧栏逻辑无关、各管各的。
+  trackActionsHeight(document);
 
   const state = createNavState();
   const openedPathOf = typeof deps.getOpenedPath === 'function' ? deps.getOpenedPath : () => state.openedPath;

@@ -1214,3 +1214,49 @@ mark.search-hit { background: var(--color-selection); color: var(--color-text); 
 .topbar {
   padding-top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
 }
+
+/* ============================================================
+   #77 · 编辑态按钮上方那块空白（只追加，不改上面任何一段）
+   ============================================================ */
+
+/* 病根一句话：动作区是 position:fixed，不占文档流了；可「让位」还留在正文里——
+   .md/.editor 的 128px 底部内边距、#app 的 min-height:100dvh（一整屏、没扣顶栏）。
+   于是正文早就结束了，底下还留着两段空：编辑框里 128px 的空白，和 #app 撑出来的
+   那段（短篇实测 223px，还要多滚 61px）。
+
+   改法是反过来：动作区既然不占流，就由内容区反过来给它让出真实高度。
+   --actions-h 是它的实测高度（一个按钮 / 两个按钮、底部安全区、字体缩放都会改它，
+   所以不写死数字；实测在 layout.js 的 trackActionsHeight 里），--vv-inset 是键盘
+   把布局底部遮住的量（#65 已在维护）。两个一起让，正文的底边才总是贴着按钮上沿。 */
+.main { display: flex; flex-direction: column; }
+
+/* flex:1 顶替原来的 min-height:100dvh：填满「一屏 − 顶栏」靠分配，不靠拿一整屏
+   去减一个写死的 56px。顶栏多高（含刘海安全区）都不影响。 */
+#app {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-bottom: calc(var(--actions-h, 0px) + var(--vv-inset, 0px));
+}
+
+/* 底部内边距回到「上下的呼吸」这一件事上（手机 20 / 宽屏 32，与顶部同值）。
+   给不让位以后，128px 里那 108px 是纯空白：编辑框里它是一段打不出字的空框，
+   正文里它是一段没人看的空白。让位已经移到上面那条 padding-bottom 去了。 */
+.md, .editor { padding-bottom: var(--space-5); }
+@media (min-width: 900px) {
+  .md, .editor { padding-bottom: var(--space-8); }
+}
+
+/* 编辑框吃掉「顶栏以下、动作区以上」的整块：短篇不再只占 60vh、底下空一大片，
+   键盘弹起时也跟着可见区一起缩（不然底边被按钮压住，看着像没有下边框）。
+   留 8px 让它和动作区上沿分开——两块面之间贴一条 1px 边、再贴一条 1px 边，
+   会读成一道双线。
+
+   高度既然由布局给定，右下那颗拖拽柄就撤掉：拖一下会写进内联 height，把框重新
+   撑到动作区底下，正好把这一票修的空白又拖回来。 */
+.editor-body { display: flex; flex-direction: column; }
+.editor-body > .editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-bottom: var(--space-2);
+  resize: none;
+}
