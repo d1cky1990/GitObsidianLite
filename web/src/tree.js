@@ -4,6 +4,16 @@
 //   buildTree / sortEntries / refreshTree / getSelectedFolder /
 //   setSelectedFolder / selectPath
 // 数据源是本机那份全库名单（wikilinkIndex.notePaths），零新增取数请求。
+//
+// 展开规则（#78 定稿）——三句话，别再往回调：
+//   1. **默认收起**。没点过的目录一律不铺子树；首屏只有顶层（870 篇的库实测：
+//      全展开 916 行、46 个目录摊平，390×844 一屏约 15 行＝60 屏；「默认展开第一层」
+//      也救不了，平铺 206 篇的目录一展开就全露）。
+//   2. **当前这篇的路径自动铺开**。这是显示规则——每次渲染现算，不落盘、不写记录。
+//   3. **点过的算数，而且压过第 2 条**。点收起就永久收起：切到同目录另一篇、
+//      关掉侧栏再开，都还是收着的（代价：那篇在树里看不见，正文照常开）。
+// 第 3 条曾是反过来的——「当前篇祖先强制展开」，外加把用户收起的记录删掉落盘。
+// 一条显示规则被写成数据改写，手折记录就被永久抹掉了（#78 的病灶）。
 // 建树 / 排序 / 缩进 / 摊平可见行 / 折叠 / 定位 / 三态 / HTML 渲染都抽成可单测的
 // 纯函数；DOM 接线层注入假依赖，node 无 document 时安全退化为 no-op。
 
@@ -125,8 +135,11 @@ export function selectPath(path) {
 // 数据源是本机那份全库名单；这里的函数都不碰 fetch、不碰 document。
 // ==========================================================================
 
-/** 折叠 / 选中记录的独立键：与 fileIndexCache.v2 的 head 无关，不随仓库版本号失效。 */
-export const TREE_STATE_KEY = 'gitobsidianlite.tree.v1';
+/** 展开 / 选中记录的独立键：与 fileIndexCache.v2 的 head 无关，不随仓库版本号失效。
+ *  v2 = #78 换成「明确展开 / 明确收起」两份名单；v1 只有一份「收起名单」，
+ *  默认是反的（不在名单里就算展开），那份记录单独读来迁移。 */
+export const TREE_STATE_KEY = 'gitobsidianlite.tree.v2';
+export const LEGACY_TREE_STATE_KEY = 'gitobsidianlite.tree.v1';
 
 const INDENTS = [12, 26, 40, 54];
 
@@ -171,50 +184,102 @@ function collectDirs(tree) {
 }
 
 /**
- * 折叠 / 选中记录与当前全库名单对账：找不到的路径（改名 / 删除 / 换仓库）
- * 静默丢弃，不报错、不提示。返回清理后的新状态与 changed 标志（供落盘）。
+ * 一个目录这一刻该不该铺开（#78）。纯函数，摊平可见行和点击判断都只走这里。
+ * 顺序不能换：**收起名单压过一切**——用户点过「收起」的目录，哪怕它是当前这篇的
+ * 祖先也不铺开（这是「打开那一刻展开一次、之后允许收起」里那个「之后」）；
+ * 其次明确展开过的铺开；都没点过的，才按当前这篇的路径铺路。
+ */
+function expandedWith(dir, openDirs, closedDirs, currentPath) {
+  if (!dir) return false;
+  if (closedDirs.has(dir)) return false;
+  if (openDirs.has(dir)) return true;
+  return isAncestor(dir, currentPath);
+}
+
+/** 上面那条规则的对外形态（点击时判断「现在该切哪边」用）。 */
+export function dirExpanded(dir, state) {
+  const s = state || {};
+  return expandedWith(
+    dir,
+    toSet(s.openDirs),
+    toSet(s.closedDirs),
+    typeof s.currentPath === 'string' ? s.currentPath : '',
+  );
+}
+
+/**
+ * 展开 / 收起 / 选中记录与当前全库名单对账：找不到的路径（改名 / 删除 / 换仓库）
+ * 静默丢弃，不报错、不提示。跨版本留下的互斥冲突（同一目录两处都有）按「收起优先」解。
+ * 返回清理后的新状态与 changed 标志（供落盘）。
  */
 export function reconcileState(state, tree) {
   const dirs = collectDirs(tree);
-  const collapsedIn = toSet(state && state.collapsed);
-  const collapsed = new Set();
-  for (const p of collapsedIn) {
-    if (typeof p === 'string' && p && dirs.has(p)) collapsed.add(p);
+  const openIn = toSet(state && state.openDirs);
+  const closedIn = toSet(state && state.closedDirs);
+  const openDirs = new Set();
+  const closedDirs = new Set();
+  for (const p of closedIn) {
+    if (typeof p === 'string' && p && dirs.has(p)) closedDirs.add(p);
+  }
+  for (const p of openIn) {
+    // 同一目录两处都有：收起优先，与展开规则一致（收起压过一切）
+    if (typeof p === 'string' && p && dirs.has(p) && !closedDirs.has(p)) openDirs.add(p);
   }
   let selectedFolder = state && typeof state.selectedFolder === 'string' ? state.selectedFolder : '';
   let selectionMade = !!(state && state.selectionMade);
-  let changed = collapsed.size !== collapsedIn.size;
+  let changed = openDirs.size !== openIn.size || closedDirs.size !== closedIn.size;
   if (selectedFolder && !dirs.has(selectedFolder)) {
     selectedFolder = '';
     selectionMade = false;
     changed = true;
   }
-  return { collapsed, selectedFolder, selectionMade, changed };
+  return { openDirs, closedDirs, selectedFolder, selectionMade, changed };
 }
 
 function defaultTreeState() {
-  return { collapsed: new Set(), selectedFolder: '', selectionMade: false };
+  return { openDirs: new Set(), closedDirs: new Set(), selectedFolder: '', selectionMade: false };
 }
 
-/** 读本机记录：坏值 / 非法 JSON / 读不了存储都静默回落默认。 */
+function readJson(storage, key) {
+  let raw;
+  try { raw = storage.getItem(key); } catch (_) { return null; }
+  if (typeof raw !== 'string' || !raw) return null;
+  let data;
+  try { data = JSON.parse(raw); } catch (_) { return null; }
+  return data && typeof data === 'object' ? data : null;
+}
+
+function pathSet(v) {
+  return new Set((Array.isArray(v) ? v : []).filter((p) => typeof p === 'string' && p));
+}
+
+/**
+ * 读本机记录：坏值 / 非法 JSON / 读不了存储都静默回落默认（＝全收起）。
+ * v2 优先；只有老记录时把那份「收起名单」搬成明确收起——语义一致，默认反过来了
+ * （老版本里「不在名单里」算展开，所以老首屏全开；#78 之后没点过的一律收起）。
+ */
 export function loadTreeState(storage) {
   const fallback = defaultTreeState();
   if (!storage || typeof storage.getItem !== 'function') return fallback;
-  let raw;
-  try { raw = storage.getItem(TREE_STATE_KEY); } catch (_) { return fallback; }
-  if (typeof raw !== 'string' || !raw) return fallback;
-  let data;
-  try { data = JSON.parse(raw); } catch (_) { return fallback; }
-  if (!data || typeof data !== 'object') return fallback;
-  const collapsed = new Set(
-    (Array.isArray(data.collapsed) ? data.collapsed : [])
-      .filter((p) => typeof p === 'string' && p),
-  );
-  return {
-    collapsed,
-    selectedFolder: typeof data.selectedFolder === 'string' ? data.selectedFolder : '',
-    selectionMade: !!data.selectionMade,
-  };
+  const v2 = readJson(storage, TREE_STATE_KEY);
+  if (v2) {
+    return {
+      openDirs: pathSet(v2.openDirs),
+      closedDirs: pathSet(v2.closedDirs),
+      selectedFolder: typeof v2.selectedFolder === 'string' ? v2.selectedFolder : '',
+      selectionMade: !!v2.selectionMade,
+    };
+  }
+  const v1 = readJson(storage, LEGACY_TREE_STATE_KEY);
+  if (v1) {
+    return {
+      openDirs: new Set(),
+      closedDirs: pathSet(v1.collapsed),
+      selectedFolder: typeof v1.selectedFolder === 'string' ? v1.selectedFolder : '',
+      selectionMade: !!v1.selectionMade,
+    };
+  }
+  return fallback;
 }
 
 /** 写本机记录：单独一份、不含仓库版本号；配额 / 隐私模式抛异常时静默不炸。 */
@@ -222,7 +287,8 @@ export function saveTreeState(storage, state) {
   if (!storage || typeof storage.setItem !== 'function') return false;
   try {
     storage.setItem(TREE_STATE_KEY, JSON.stringify({
-      collapsed: [...toSet(state && state.collapsed)],
+      openDirs: [...toSet(state && state.openDirs)],
+      closedDirs: [...toSet(state && state.closedDirs)],
       selectedFolder: state && typeof state.selectedFolder === 'string' ? state.selectedFolder : '',
       selectionMade: !!(state && state.selectionMade),
     }));
@@ -247,13 +313,14 @@ function escHtml(s) {
 // ==========================================================================
 
 /**
- * 把树摊平成可见行（第一行是根行）。目录折在 collapsed 里就不铺子树；
- * 但「打开的那篇」那一支强制展开（压过手动折叠，是定稿代价不是缺陷）。
+ * 把树摊平成可见行（第一行是根行）。展开与否只问 expandedWith（#78）：
+ * 用户点过收起的不铺开、点过展开的铺开、都没点过的按当前这篇的路径铺。
  * 每行带缩进、折角记号、选中 / 当前两个独立记号、展开态。
  */
 export function flattenVisible(tree, opts) {
   const o = opts || {};
-  const collapsed = toSet(o.collapsed);
+  const openDirs = toSet(o.openDirs);
+  const closedDirs = toSet(o.closedDirs);
   const currentPath = typeof o.currentPath === 'string' ? o.currentPath : '';
   const selectedFolder = typeof o.selectedFolder === 'string' ? o.selectedFolder : '';
   const selectionMade = !!o.selectionMade;
@@ -268,16 +335,11 @@ export function flattenVisible(tree, opts) {
     current: false, expanded: true, isRoot: true,
   });
 
-  function isExpanded(dir) {
-    if (!collapsed.has(dir)) return true;
-    return isAncestor(dir, currentPath);
-  }
-
   function walk(nodes) {
     for (const n of (Array.isArray(nodes) ? nodes : [])) {
       if (!n) continue;
       const ind = indentFor(n.depth);
-      const expanded = n.type === 'dir' && isExpanded(n.path);
+      const expanded = n.type === 'dir' && expandedWith(n.path, openDirs, closedDirs, currentPath);
       rows.push({
         type: n.type, name: n.name, path: n.path, depth: n.depth,
         noteCount: n.noteCount,
@@ -399,11 +461,12 @@ export function createTreeController(deps) {
 
   const model = {
     notePaths: [], tree: [], status: 'loading',
-    collapsed: new Set(), selectedFolder: '', selectionMade: false,
+    openDirs: new Set(), closedDirs: new Set(), selectedFolder: '', selectionMade: false,
     currentPath: '', userScrolled: false,
   };
   const saved = loadTreeState(storage);
-  model.collapsed = saved.collapsed;
+  model.openDirs = saved.openDirs;
+  model.closedDirs = saved.closedDirs;
   model.selectedFolder = saved.selectedFolder;
   model.selectionMade = saved.selectionMade;
 
@@ -436,12 +499,17 @@ export function createTreeController(deps) {
   function syncPaths() {
     // 数据源只有本机那份全库名单（wikilinkIndex.notePaths），零新增取数请求。
     const paths = getNotePaths();
-    const next = Array.isArray(paths) ? paths : [];
+    // 名单还没到手（不是数组）：不建树、**不对账、不落盘**。
+    // 冷启动那一瞬 wikilinkIndex 还是 null，而对账会把「树里找不到的路径」当成
+    // 改名 / 删除静默丢掉——拿一份还没到的名单去对账，等于把用户的记录清空并写回去。
+    if (!Array.isArray(paths)) return;
+    const next = paths;
     if (next === model.notePaths) return; // 同一份名单引用：不重算、不丢状态
     model.notePaths = next;
     model.tree = buildTree(model.notePaths);
     const r = reconcileState(model, model.tree);
-    model.collapsed = r.collapsed;
+    model.openDirs = r.openDirs;
+    model.closedDirs = r.closedDirs;
     model.selectedFolder = r.selectedFolder;
     model.selectionMade = r.selectionMade;
     if (r.changed) persist();
@@ -488,7 +556,9 @@ export function createTreeController(deps) {
       model.selectedFolder = segs.length > 1 ? segs.slice(0, -1).join('/') : '';
       model.selectionMade = true;
     }
-    for (const a of ancestorsOf(p)) model.collapsed.delete(a); // 当前篇压过手动折叠
+    // 不碰展开记录：这条路径铺不铺开是显示时现算的（#78）。
+    // 这里以前会把它从「收起名单」删掉落盘——一条显示规则被写成数据改写，
+    // 用户的手动收起就这么被永久抹掉了。
     persist();
     if (model.status === 'ready') { paint(); autoScrollIfNeeded(); }
     return p;
@@ -501,8 +571,15 @@ export function createTreeController(deps) {
     } else {
       // 点一下 = 展开 / 折上切换，同时选为「选中的文件夹」——不拆成两个概念
       // （§4.1：不能让人点第二下才选中）。再点折上时选中与落点仍在这个目录。
-      if (model.collapsed.has(p)) model.collapsed.delete(p);
-      else model.collapsed.add(p);
+      // 切哪边按**这一刻画出来的样子**判断，不按记录里有没有——当前路径会自动
+      // 铺开，那也算「现在开着」，点一下就该收起来（#78）。
+      if (dirExpanded(p, model)) {
+        model.closedDirs.add(p);
+        model.openDirs.delete(p);
+      } else {
+        model.openDirs.add(p);
+        model.closedDirs.delete(p);
+      }
       model.selectedFolder = p;
       model.selectionMade = true;
     }
@@ -513,13 +590,13 @@ export function createTreeController(deps) {
     // 侧栏每次出现：一次新的拉开，重置手动滚动保护，按打开的那篇摆好。
     // 顺带从本机名单重读一次（零新增请求）：切回前台 recheckRepo() 的
     // ensureIndex({force:true}) 换了名单后，下一次拉开树就是新世界。
+    // 同样不碰展开记录：用户收起的目录，关掉侧栏再开还是收着的（#78）。
     syncPaths();
     model.userScrolled = false;
     if (!model.currentPath) {
       const p = getCurrentNote();
       if (p) model.currentPath = p;
     }
-    for (const a of ancestorsOf(model.currentPath)) model.collapsed.delete(a);
     if (model.status === 'ready') paint();
     autoScrollIfNeeded();
   }

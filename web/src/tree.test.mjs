@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import {
   buildTree, sortEntries, refreshTree, getSelectedFolder, setSelectedFolder, selectPath,
   indentFor, ancestorsOf, isAncestor, reconcileState, loadTreeState, saveTreeState,
-  shouldAutoScroll, TREE_STATE_KEY, flattenVisible, rowHtml, renderTreeHtml,
-  createTreeController, initTree, notifySidebarShown,
+  shouldAutoScroll, TREE_STATE_KEY, LEGACY_TREE_STATE_KEY, flattenVisible, rowHtml, renderTreeHtml,
+  dirExpanded, createTreeController, initTree, notifySidebarShown,
 } from './tree.js';
 
 test('契约：六个导出都是函数', () => {
@@ -184,59 +184,95 @@ test('isAncestor：目录是笔记的上级才成立，根与同名前缀不算'
   assert.equal(isAncestor('三', '一/二/三.md'), false, '只认从根起的整段前缀');
 });
 
-test('reconcileState：找不到的折叠路径静默丢弃、选中文件夹找不到也静默归零', () => {
+test('reconcileState：找不到的路径静默丢弃、选中文件夹找不到也静默归零', () => {
   const tree = buildTree(['日记/2026/a.md', '项目/b.md', 'c.md']);
   const state = {
-    collapsed: new Set(['日记', '日记/2026', '被改名的目录', '已删除']),
+    openDirs: new Set(['项目']),
+    closedDirs: new Set(['日记', '日记/2026', '被改名的目录', '已删除']),
     selectedFolder: '被改名的目录',
     selectionMade: true,
   };
   const r = reconcileState(state, tree);
-  assert.deepEqual([...r.collapsed].sort(), ['日记', '日记/2026']);
+  assert.deepEqual([...r.openDirs], ['项目']);
+  assert.deepEqual([...r.closedDirs].sort(), ['日记', '日记/2026']);
   assert.equal(r.selectedFolder, '');
   assert.equal(r.selectionMade, false);
   assert.equal(r.changed, true);
-  assert.equal(state.collapsed.size, 4, '不改入参');
+  assert.equal(state.closedDirs.size, 4, '不改入参');
+});
+
+test('reconcileState：两个名单互斥（同一目录两处都有时按收起优先）', () => {
+  const tree = buildTree(['日记/2026/a.md', '项目/b.md']);
+  const r = reconcileState({
+    openDirs: new Set(['日记']),
+    closedDirs: new Set(['日记', '项目']),
+    selectedFolder: '', selectionMade: false,
+  }, tree);
+  assert.deepEqual([...r.openDirs], [], '冲突时展开让位');
+  assert.deepEqual([...r.closedDirs].sort(), ['日记', '项目']);
+  assert.equal(r.changed, true, '冲突被解掉了要落盘');
 });
 
 test('reconcileState：路径都在时原样保留 changed=false；根选中是合法值不被清理', () => {
   const tree = buildTree(['日记/2026/a.md', '项目/b.md']);
-  const r1 = reconcileState({ collapsed: new Set(['日记', '项目']), selectedFolder: '项目', selectionMade: true }, tree);
-  assert.deepEqual([...r1.collapsed].sort(), ['日记', '项目']);
+  const r1 = reconcileState({ openDirs: new Set(['日记']), closedDirs: new Set(['项目']), selectedFolder: '项目', selectionMade: true }, tree);
+  assert.deepEqual([...r1.openDirs], ['日记']);
+  assert.deepEqual([...r1.closedDirs], ['项目']);
   assert.equal(r1.selectedFolder, '项目');
   assert.equal(r1.changed, false);
-  const r2 = reconcileState({ collapsed: new Set(['日记']), selectedFolder: '', selectionMade: true }, tree);
+  const r2 = reconcileState({ openDirs: new Set(), closedDirs: new Set(['日记']), selectedFolder: '', selectionMade: true }, tree);
   assert.equal(r2.selectedFolder, '', '选中根＝落点仓库根，不能被当成找不到');
   assert.equal(r2.selectionMade, true);
   assert.equal(r2.changed, false);
 });
 
-test('loadTreeState：空/坏值/非法 JSON/无 storage 都安全回落到默认', () => {
+test('loadTreeState：空/坏值/非法 JSON/无 storage 都安全回落到默认（全收起）', () => {
   const empty = loadTreeState(mockStorage());
-  assert.deepEqual([...empty.collapsed], []);
+  assert.deepEqual([...empty.openDirs], []);
+  assert.deepEqual([...empty.closedDirs], [], '默认不是「全部收起」写进记录，而是没人展开过');
   assert.equal(empty.selectedFolder, '');
   assert.equal(empty.selectionMade, false);
-  assert.deepEqual([...loadTreeState(mockStorage({ [TREE_STATE_KEY]: '{坏 json' })).collapsed], []);
-  assert.deepEqual([...loadTreeState(mockStorage({ [TREE_STATE_KEY]: 'null' })).collapsed], []);
+  assert.deepEqual([...loadTreeState(mockStorage({ [TREE_STATE_KEY]: '{坏 json' })).openDirs], []);
+  assert.deepEqual([...loadTreeState(mockStorage({ [TREE_STATE_KEY]: 'null' })).openDirs], []);
   assert.equal(loadTreeState(null).selectedFolder, '');
   const broken = { getItem() { throw new Error('blocked'); } };
   assert.equal(loadTreeState(broken).selectionMade, false);
 });
 
-test('loadTreeState：坏类型字段被过滤，只收字符串折叠路径', () => {
-  const raw = JSON.stringify({ collapsed: ['日记', 123, null, '', '项目'], selectedFolder: '日记', selectionMade: true });
+test('loadTreeState：坏类型字段被过滤，只收字符串路径', () => {
+  const raw = JSON.stringify({
+    openDirs: ['项目', 123, null, '', '日记'],
+    closedDirs: ['项目', '整理'],
+    selectedFolder: '日记', selectionMade: true,
+  });
   const s = loadTreeState(mockStorage({ [TREE_STATE_KEY]: raw }));
-  assert.deepEqual([...s.collapsed], ['日记', '项目']);
+  assert.deepEqual([...s.openDirs], ['项目', '日记']);
+  assert.deepEqual([...s.closedDirs], ['项目', '整理']);
   assert.equal(s.selectedFolder, '日记');
   assert.equal(s.selectionMade, true);
 });
 
+test('loadTreeState：只有老记录（v1 收起名单）时搬成「明确收起」，默认反过来（#78）', () => {
+  const s = mockStorage();
+  s.setItem(LEGACY_TREE_STATE_KEY, JSON.stringify({
+    collapsed: ['日记'], selectedFolder: '日记', selectionMade: true,
+  }));
+  const back = loadTreeState(s);
+  assert.deepEqual([...back.openDirs], [], '老记录里没有「明确展开」这一说');
+  assert.deepEqual([...back.closedDirs], ['日记'], '收过的继续算数');
+  assert.equal(back.selectedFolder, '日记');
+  // v2 存在时不再看 v1
+  s.setItem(TREE_STATE_KEY, JSON.stringify({ openDirs: [], closedDirs: ['项目'], selectedFolder: '', selectionMade: false }));
+  assert.deepEqual([...loadTreeState(s).closedDirs], ['项目']);
+});
+
 test('saveTreeState：写独立键、只存可序列化字段；storage 抛异常静默不炸', () => {
   const s = mockStorage();
-  const state = { collapsed: new Set(['日记', '项目']), selectedFolder: '日记', selectionMade: true };
+  const state = { openDirs: new Set(['项目']), closedDirs: new Set(['日记']), selectedFolder: '日记', selectionMade: true };
   assert.equal(saveTreeState(s, state), true);
   const wrote = JSON.parse(s._map.get(TREE_STATE_KEY));
-  assert.deepEqual(wrote.collapsed, ['日记', '项目']);
+  assert.deepEqual(wrote.openDirs, ['项目']);
+  assert.deepEqual(wrote.closedDirs, ['日记']);
   assert.equal(wrote.selectedFolder, '日记');
   assert.equal(wrote.selectionMade, true);
   assert.equal(saveTreeState(null, state), false);
@@ -246,14 +282,14 @@ test('saveTreeState：写独立键、只存可序列化字段；storage 抛异�
 
 test('折叠状态单独存、不随仓库版本号失效：save 后改缓存头，load 仍拿得到', () => {
   const s = mockStorage();
-  saveTreeState(s, { collapsed: new Set(['日记']), selectedFolder: '日记', selectionMade: true });
+  saveTreeState(s, { openDirs: new Set(), closedDirs: new Set(['日记']), selectedFolder: '日记', selectionMade: true });
   // 模拟仓库版本号变化 / 那份缓存被清空，都碰不到折叠记录
   s.setItem('fileIndexCache.v2', JSON.stringify({ head: 'new-head-after-commit' }));
   s.setItem('fileIndexCache.v2', '{}');
   assert.notEqual(TREE_STATE_KEY, 'fileIndexCache.v2');
   assert.ok(!TREE_STATE_KEY.includes('head'), '折叠记录的键不能带版本号');
   const back = loadTreeState(s);
-  assert.deepEqual([...back.collapsed], ['日记']);
+  assert.deepEqual([...back.closedDirs], ['日记']);
   assert.equal(back.selectedFolder, '日记');
   assert.equal(back.selectionMade, true);
 });
@@ -274,43 +310,57 @@ test('shouldAutoScroll：就绪 + 有当前篇 + 用户没手动滚过才自动�
 
 test('flattenVisible：根行在第一行，只有显式选中根时才带 selected', () => {
   const tree = buildTree(['日记/2026/a.md', 'c.md']);
-  const rows = flattenVisible(tree, { collapsed: new Set(), currentPath: '', selectedFolder: '', selectionMade: false });
+  const rows = flattenVisible(tree, { currentPath: '', selectedFolder: '', selectionMade: false });
   assert.equal(rows[0].name, '根目录');
   assert.equal(rows[0].path, '');
   assert.equal(rows[0].depth, 0);
   assert.equal(rows[0].expanded, true);
   assert.equal(rows[0].noteCount, 2);
   assert.equal(rows[0].selected, false, '没显式选中就不高亮');
-  const rows2 = flattenVisible(tree, { collapsed: new Set(), selectedFolder: '', selectionMade: true });
+  const rows2 = flattenVisible(tree, { selectedFolder: '', selectionMade: true });
   assert.equal(rows2[0].selected, true, '点过根行后根可选中');
 });
 
-test('flattenVisible：折叠的目录不铺开子树，展开的照直铺', () => {
-  const tree = buildTree(['日记/2026/a.md', '日记/b.md', '项目/c.md']);
-  const rows = flattenVisible(tree, { collapsed: new Set(['日记']), currentPath: '' });
+test('flattenVisible：没点过任何目录时默认全收起，只露顶层（#78）', () => {
+  const tree = buildTree(['日记/2026/a.md', '日记/b.md', '项目/c.md', 'top.md']);
+  const rows = flattenVisible(tree, { currentPath: '' });
   const names = rows.map((r) => r.name);
-  assert.ok(names.includes('日记'));
-  assert.ok(names.includes('项目'));
-  assert.ok(!names.includes('2026'), '折上的目录子树不出现');
-  assert.ok(!names.includes('a'));
-  assert.ok(!names.includes('b'));
+  assert.deepEqual(names, ['根目录', '日记', '项目', 'top'], '顶层三个 + 根行，一层都没铺');
+  assert.equal(rows.find((r) => r.path === '日记').expanded, false);
 });
 
-test('flattenVisible：打开的那篇压过手动折叠，那一支仍强制展开', () => {
+test('flattenVisible：明确展开的目录照直铺，其余不受影响', () => {
+  const tree = buildTree(['日记/2026/a.md', '日记/b.md', '项目/c.md']);
+  const rows = flattenVisible(tree, { openDirs: new Set(['日记']), currentPath: '' });
+  const names = rows.map((r) => r.name);
+  assert.ok(names.includes('2026'), '展开的那一支铺开');
+  assert.ok(names.includes('b'));
+  assert.equal(rows.find((r) => r.path === '项目').expanded, false, '没展开的照样收着');
+});
+
+test('flattenVisible：当前这篇的路径自动铺开（没点过任何目录也看得见）（#78）', () => {
+  const tree = buildTree(['日记/2026/a.md', '项目/c.md']);
+  const rows = flattenVisible(tree, { currentPath: '日记/2026/a.md' });
+  assert.ok(rows.some((r) => r.path === '日记'), '顶层总在');
+  assert.equal(rows.find((r) => r.path === '日记').expanded, true, '祖先按当前篇铺路');
+  assert.equal(rows.find((r) => r.path === '日记/2026').expanded, true);
+  assert.equal(rows.find((r) => r.current).path, '日记/2026/a.md', '那一行能画出来');
+  assert.equal(rows.find((r) => r.path === '项目').expanded, false, '别的目录不被顺手铺开');
+});
+
+test('flattenVisible：明确收起压过「当前篇路径自动铺开」（#78 的核心）', () => {
   const tree = buildTree(['日记/2026/a.md', '项目/c.md']);
   const rows = flattenVisible(tree, {
-    collapsed: new Set(['日记', '日记/2026']),
+    closedDirs: new Set(['日记']),
     currentPath: '日记/2026/a.md',
   });
-  const names = rows.map((r) => r.name);
-  assert.ok(names.includes('2026'), '当前篇祖先折不上');
-  assert.ok(names.includes('a'));
-  assert.equal(rows.find((r) => r.current).path, '日记/2026/a.md');
+  assert.equal(rows.find((r) => r.path === '日记').expanded, false, '点过收起就收着');
+  assert.ok(!rows.some((r) => r.current), '那篇因此不在树里——正文照常开，这是选定的代价');
 });
 
 test('flattenVisible：缩进 12/26/40/54 封顶，第 5 层起带折角记号', () => {
   const tree = buildTree(['一/二/三/四/五/六.md', 'top.md']);
-  const rows = flattenVisible(tree, { collapsed: new Set(), currentPath: '' });
+  const rows = flattenVisible(tree, { currentPath: '一/二/三/四/五/六.md' });
   const byDepth = {};
   for (const r of rows) if (!r.isRoot) byDepth[r.depth] = r;
   assert.equal(byDepth[1].indentPx, 12);
@@ -324,16 +374,26 @@ test('flattenVisible：缩进 12/26/40/54 封顶，第 5 层起带折角记号',
 
 test('flattenVisible：197 篇大目录照直铺、不分段、不造假节点', () => {
   const paths = Array.from({ length: 197 }, (_, i) => '大目录/第' + String(i).padStart(3, '0') + '篇.md');
-  const rows = flattenVisible(buildTree(paths), { collapsed: new Set(), currentPath: '' });
+  const rows = flattenVisible(buildTree(paths), { openDirs: new Set(['大目录']), currentPath: '' });
   assert.equal(rows.length, 199, '根行 + 1 个目录 + 197 篇');
   assert.equal(rows.filter((r) => r.type === 'note').length, 197);
   assert.ok(rows.filter((r) => r.type === 'note').every((r) => !r.isRoot));
 });
 
+test('dirExpanded：收起压过展开，都没点过时看是不是当前这篇的路径', () => {
+  const st = { openDirs: new Set(['展开的']), closedDirs: new Set(['收起的']), currentPath: '收起的/铺开的/a.md' };
+  assert.equal(dirExpanded('展开的', st), true);
+  assert.equal(dirExpanded('收起的', st), false, '点过收起就不铺路');
+  assert.equal(dirExpanded('收起的/铺开的', st), true, '没点过的祖先按当前篇铺');
+  assert.equal(dirExpanded('无关的', st), false);
+  assert.equal(dirExpanded('', st), false, '根行不走这条');
+  assert.equal(dirExpanded('展开的'), false, '缺省状态不抛');
+});
+
 test('flattenVisible：选中文件夹与正在读那篇各带各的记号，互不覆盖', () => {
   const tree = buildTree(['日记/a.md', 'b.md']);
   const rows = flattenVisible(tree, {
-    collapsed: new Set(), currentPath: '日记/a.md',
+    currentPath: '日记/a.md',
     selectedFolder: '日记', selectionMade: true,
   });
   assert.equal(rows.find((r) => r.path === '日记').selected, true);
@@ -554,7 +614,8 @@ test('refreshTree：写后就地重建全库名单，成功后树立刻是新世
   assert.equal(ctl.model.status, 'loading', '重拉期间保持加载态');
   await new Promise((r) => setImmediate(r));
   assert.equal(ctl.model.status, 'ready');
-  assert.match(doc._nodes['tree-view'].innerHTML, /刚建的/);
+  assert.match(doc._nodes['tree-view'].innerHTML, /新/, '新目录出现在顶层');
+  assert.equal(ctl.model.tree.find((n) => n.path === '新').children.length, 1, '树本身拿到了刚建的那篇');
 });
 
 test('refreshTree：重拉失败进断网态，不拿过期名单硬画', async () => {
@@ -597,16 +658,15 @@ test('setSelectedFolder：选中状态写进本机记录，换 controller 用同
   assert.equal(second.ctl.model.selectionMade, true);
 });
 
-test('selectPath：祖先全展开、那行高亮、选中退回所在文件夹、自动滚到附近', () => {
+test('selectPath：路径自动铺开、那行高亮、选中退回所在文件夹、自动滚到附近（#78）', () => {
   const { ctl, doc } = makeCtl({ getNotePaths: () => ['一/二/三/深.md', '项目/x.md'] });
   ctl.onReady();
-  ctl.model.collapsed.add('一');
-  ctl.model.collapsed.add('一/二');
   ctl.selectPath('一/二/三/深.md');
   assert.equal(ctl.model.currentPath, '一/二/三/深.md');
   assert.equal(ctl.model.selectedFolder, '一/二/三');
-  assert.ok(!ctl.model.collapsed.has('一'), '祖先全展开');
-  assert.ok(!ctl.model.collapsed.has('一/二'));
+  assert.deepEqual([...(ctl.model.openDirs || [])], [], '不改记录：铺开是显示时现算的');
+  assert.deepEqual([...ctl.model.closedDirs], [], '更不许删用户收过的目录');
+  assert.match(doc._nodes['tree-view'].innerHTML, /data-tree-dir="一\/二\/三"/, '祖先都铺开');
   assert.equal(doc._scrolled.length, 1, '滚到当前篇附近');
   assert.match(doc._nodes['tree-view'].innerHTML, /data-tree-current="1"/);
 });
@@ -619,25 +679,39 @@ test('selectPath：同一次拉开期间手动滚过就不被抢回', () => {
   assert.equal(doc._scrolled.length, 0, '用户手动滚过，不自动抢回');
 });
 
-test('selectPath：打开的那篇压过手动折叠（那支实际折不上）', () => {
-  const { ctl, doc } = makeCtl({ getNotePaths: () => ['日记/2026/a.md'] });
+test('selectPath：不碰用户收起的目录（打开笔记不再抹记录）（#78）', () => {
+  const storage = mockStorage();
+  const { ctl } = makeCtl({ storage, getNotePaths: () => ['日记/2026/a.md'] });
   ctl.onReady();
   ctl.selectPath('日记/2026/a.md');
-  ctl.onFolderClick('日记');        // 事后手动折当前篇那一支
-  ctl.onFolderClick('日记/2026');
-  assert.match(doc._nodes['tree-view'].innerHTML, /data-tree-current="1"/, '当前篇仍展开可见');
+  ctl.onFolderClick('日记');        // 手动把当前篇那一支折上
+  ctl.selectPath('日记/2026/a.md'); // 再打开同一篇（路由重进）
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '记录还在');
+  assert.deepEqual(JSON.parse(storage._map.get(TREE_STATE_KEY)).closedDirs, ['日记'], '也落盘了');
+});
+
+test('onFolderClick：点一下就切换；切过去的状态是真的，不是被显示规则盖回去（#78）', () => {
+  const { ctl, doc } = makeCtl({ getNotePaths: () => ['日记/2026/a.md'] });
+  ctl.onReady();
+  ctl.selectPath('日记/2026/a.md');   // 祖先此刻是「自动铺开」的
+  ctl.onFolderClick('日记');          // 点一下：应当收起
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '收起写进记录');
+  assert.equal(doc._nodes['tree-view'].innerHTML.includes('data-tree-dir="日记/2026"'), false, '画面上真的收起来了');
+  ctl.onFolderClick('日记');          // 再点：展开
+  assert.deepEqual([...ctl.model.openDirs], ['日记'], '展开也写进记录');
+  assert.deepEqual([...ctl.model.closedDirs], [], '两边互斥');
 });
 
 test('onFolderClick：点一下展开 + 选中同时发生；再点折上但选中与落点保留', () => {
   const { ctl, doc } = makeCtl();
   ctl.onReady();
-  ctl.model.collapsed.add('日记');
   ctl.onFolderClick('日记');
-  assert.ok(!ctl.model.collapsed.has('日记'), '展开');
+  assert.deepEqual([...ctl.model.openDirs], ['日记'], '展开');
   assert.equal(ctl.getSelectedFolder(), '日记', '同时选为选中的文件夹');
   assert.match(doc._nodes['tree-view'].innerHTML, /is-selected/);
+  assert.match(doc._nodes['tree-view'].innerHTML, /<span class="tree-name">a<\/span>/, '子树铺开了');
   ctl.onFolderClick('日记');
-  assert.ok(ctl.model.collapsed.has('日记'), '折上');
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '折上');
   assert.equal(ctl.getSelectedFolder(), '日记', '选中保留');
 });
 
@@ -667,26 +741,44 @@ test('notifySidebarShown：侧栏每次出现重置滚动保护、按打开的�
   ctl.onReady();
   ctl.selectPath('日记/2026/a.md');
   ctl.markUserScrolled();     // 这次拉开里手动滚开
-  ctl.onFolderClick('日记');  // 手动把当前篇那支折一下
   ctl.notifySidebarShown();   // 下一次拉开
   assert.equal(ctl.model.userScrolled, false, '新一次拉开重置');
-  assert.ok(doc._scrolled.length >= 1, '重新定位');
+  assert.equal(doc._scrolled.length, 2, '重新定位（selectPath 一次 + 这次拉开一次）');
   assert.match(doc._nodes['tree-view'].innerHTML, /data-tree-current="1"/);
 });
 
-test('找不到路径静默丢弃：旧折叠/选中在名单里不存在时不报错不提示', () => {
+test('notifySidebarShown：用户收起的目录，关掉侧栏再开还是收着的（#78）', () => {
+  const storage = mockStorage();
+  const { ctl, doc } = makeCtl({ storage, getNotePaths: () => ['日记/2026/a.md'] });
+  ctl.onReady();
+  ctl.selectPath('日记/2026/a.md');
+  ctl.onFolderClick('日记');   // 收起来
+  ctl.notifySidebarShown();    // 关掉侧栏再开
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '记录没被侧栏出现这件事抹掉');
+  assert.equal(doc._nodes['tree-view'].innerHTML.includes('data-tree-dir="日记/2026"'), false, '画面上还是收着的');
+  // 换一个新的 controller 读同一份存储：会话重建也一样
+  const again = makeCtl({ storage, getNotePaths: () => ['日记/2026/a.md'] });
+  again.ctl.onReady();
+  again.ctl.selectPath('日记/2026/a.md');
+  assert.deepEqual([...again.ctl.model.closedDirs], ['日记'], '跨会话留得住');
+});
+
+test('找不到路径静默丢弃：旧记录里不存在的目录/选中都清掉、不报错不提示', () => {
   const storage = mockStorage();
   saveTreeState(storage, {
-    collapsed: new Set(['被改名的目录', '日记']),
+    openDirs: new Set(['被改名的目录']),
+    closedDirs: new Set(['被改名的目录', '日记']),
     selectedFolder: '被改名的目录', selectionMade: true,
   });
   const { ctl } = makeCtl({ storage, getNotePaths: () => ['日记/a.md', 'c.md'] });
   assert.doesNotThrow(() => ctl.onReady());
-  assert.deepEqual([...ctl.model.collapsed], ['日记']);
+  assert.deepEqual([...ctl.model.openDirs], [], '互斥冲突 + 找不到，都被清掉');
+  assert.deepEqual([...ctl.model.closedDirs], ['日记']);
   assert.equal(ctl.model.selectedFolder, '');
   assert.equal(ctl.model.selectionMade, false);
   const saved = JSON.parse(storage._map.get(TREE_STATE_KEY));
-  assert.deepEqual(saved.collapsed, ['日记'], '对账结果静默落盘');
+  assert.deepEqual(saved.openDirs, []);
+  assert.deepEqual(saved.closedDirs, ['日记'], '对账结果静默落盘');
 });
 
 test('initTree 模块级转发：导出名指向真实现（选中落本机记录、刷新不抛）', () => {
@@ -720,4 +812,27 @@ test('syncPaths 幂等：名单没换时不重算、状态不丢', () => {
   ctl.onReady();
   assert.equal(ctl.model.tree, treeRef, '同一份名单不重建树');
   assert.equal(ctl.model.status, 'ready');
+});
+
+test('名单还没到手时（冷启动那一瞬）不拿空名单对账，用户的记录留得住（#78）', () => {
+  const storage = mockStorage();
+  saveTreeState(storage, {
+    openDirs: new Set(), closedDirs: new Set(['日记']), selectedFolder: '日记', selectionMade: true,
+  });
+  let ready = false;
+  const { ctl } = makeCtl({
+    storage,
+    getNotePaths: () => (ready ? ['日记/a.md', 'c.md'] : null),
+  });
+  // 冷启动：main.js 在 ensureIndex 之前就调了 notifySidebarShown
+  ctl.onLoading();
+  ctl.notifySidebarShown();
+  ctl.notifySidebarShown();
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '内存里没被清');
+  assert.deepEqual(JSON.parse(storage._map.get(TREE_STATE_KEY)).closedDirs, ['日记'], '也没被写回存储');
+  // 名单到手之后照常对账
+  ready = true;
+  ctl.onReady();
+  assert.deepEqual([...ctl.model.closedDirs], ['日记'], '真名单到了，记录还在');
+  assert.equal(ctl.getSelectedFolder(), '日记');
 });
