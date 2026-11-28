@@ -135,6 +135,35 @@ export function resolveLanding({ hash = '', exists = () => true, online = true }
   return { kind: 'dir', path: '', message: '这个目录不在了，已上退到这里', sidebarOpen: false };
 }
 
+/* ---------- #76：自己发起的回退，别当成用户按了返回 --------------------------
+
+   窄屏展开侧栏会在历史里压一条占位（地址栏不变）；关侧栏时得把那条吃掉，靠的是
+   一次 history.back()。可这次回退同样会派发 popstate——和「用户按了系统返回」是
+   同一个事件。等它到达时，程序已经认不出这是刚才那颗关闭键造成的，于是照四层判断
+   走，把正在读的那篇一起关掉了。
+
+   怎么认回来：发起 back 的那一刻记下**此刻的地址栏**；popstate 到达时地址栏还是它，
+   就说明退掉的正是自己那条占位（占位那条地址与它下面那条一模一样）。地址栏变了＝
+   退过头了、或根本不是自己那一下——一律不吞，交回四层判断。宁可多派发一次，也别
+   把用户真实的返回吃掉：吃掉的返回没有替代品，会变成「按了没反应」。 */
+
+export function createSelfBackGuard() {
+  let expectedHash = null;
+  return {
+    /** 发起一次自己人的 back：记下此刻地址栏，等 popstate 来认。 */
+    arm(hash) { expectedHash = String(hash ?? ''); },
+    /** 放弃认领（back 没发出去 / 发出去就抛了）。 */
+    disarm() { expectedHash = null; },
+    /** 这次 popstate 是不是自己发的那一下？是就吞掉标记并回答 true。 */
+    consume(hash) {
+      if (expectedHash === null) return false;
+      const mine = expectedHash === String(hash ?? '');
+      expectedHash = null;
+      return mine;
+    },
+  };
+}
+
 /* ---------- 评审修复第 1 条：返回四层真正落地 ---------------------------------
    旧规矩「返回＝回到这篇所在的目录」整条作废（design-brief §7 第 408 行 /
    附录 B 第 513 行）。「关掉这篇」＝右侧回空状态 + 地址栏回根 + 不新增历史。

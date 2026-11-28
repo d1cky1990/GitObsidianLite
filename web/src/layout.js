@@ -16,6 +16,7 @@ import { applyTheme } from './theme.js';
 import {
   SIDEBAR_BREAKPOINT, createNavState, pushSidebarPlaceholder, popSidebarPlaceholder,
   parseHash, decideBack, isNoteSwitchOnPopstate, sidebarCountsAsBackLayer,
+  createSelfBackGuard,
 } from './navigation.js';
 
 export { SIDEBAR_BREAKPOINT };
@@ -57,6 +58,11 @@ export function shellHtml() {
     '</aside>',
     // 窄屏遮罩只覆盖露出的那 1/4（宽度由 style.css 定），点它关侧栏。
     '<div id="scrim" class="scrim" data-shell="close" hidden></div>',
+    // #76：关闭键必须在顶栏**外面**。顶栏是 position:sticky + z-index:10，自成一个层叠
+    // 上下文——放进去了，它自己的 z-index:40 就只在顶栏内部有效，整颗按钮压在遮罩（20）
+    // 底下，真机上点下去命中的是遮罩：看着像一颗按钮，其实谁也点不到它。
+    // 它是 position:fixed，位置由 CSS 算，站到哪儿都一样。
+    '<button id="btn-close" class="icon-btn" data-shell="close" aria-label="关闭侧栏" hidden>' + icon('close') + '</button>',
     '<div id="main" class="main">',
     '  <header class="topbar">',
     // #68：编辑 / 冲突态左上那颗「退出编辑 / 返回」。骨架顶栏是正文唯一的一条栏，
@@ -64,8 +70,6 @@ export function shellHtml() {
     // main.js 的 syncEditorChrome 按 state.mode 同步，监听只绑一次）。
     '    <button id="btn-layer-back" class="topbar-text-btn" aria-label="退出编辑" hidden>‹ 退出编辑</button>',
     '    <button id="btn-open" class="icon-btn" data-shell="open" aria-label="打开侧栏">' + icon('sidebar-open') + '</button>',
-    // 关闭键在侧栏外面、正文区靠左：窄屏贴侧栏边缘外侧，宽屏在「☰」旁边。
-    '    <button id="btn-close" class="icon-btn" data-shell="close" aria-label="关闭侧栏" hidden>' + icon('close') + '</button>',
     // #71：篇名左边那截父目录与它后面那道斜杠，两个独立节点、初始都 hidden
     // （文字与显隐由 syncEditorChrome 按「这篇真的打开了没」同步）。为什么斜杠
     // 单独一个节点，见 style.css 那条注释。
@@ -133,6 +137,10 @@ export function initLayout(deps = {}) {
   try { collapsed = localStorage.getItem(COLLAPSED_KEY) === '1'; } catch (_) { /* 忽略 */ }
   state.sidebarOpen = isWide() && !collapsed;
 
+  // #76：关侧栏时吃掉占位的那次 back，也会派发 popstate。用这个守卫认回自己那一下，
+  // 否则它会被当成「用户按了系统返回」，把正在读的那篇一起关掉。
+  const selfBack = createSelfBackGuard();
+
   function persistCollapsed(v) {
     try { localStorage.setItem(COLLAPSED_KEY, v ? '1' : '0'); } catch (_) { /* 忽略 */ }
   }
@@ -158,7 +166,10 @@ export function initLayout(deps = {}) {
     } else {
       // 侧栏滑出时压一条占位历史，地址栏不变（history.state 里只放一个标记）
       const entry = pushSidebarPlaceholder(state);
-      try { history.pushState(entry.historyState, '', location.href); } catch (_) { /* 忽略 */ }
+      try { history.pushState(entry.historyState, '', location.href); } catch (_) {
+        // 压不进去就别记这笔账（#76）：不然关侧栏时会 back() 退到别人的一条记录上
+        popSidebarPlaceholder(state);
+      }
     }
     state.sidebarOpen = true;
     updateVisibility();
@@ -172,8 +183,14 @@ export function initLayout(deps = {}) {
       // 系统返回已经把占位吃掉，这里只配平深度，不再 history.back()
       popSidebarPlaceholder(state);
     } else if (popSidebarPlaceholder(state)) {
-      // 点关闭键 / 点遮罩：把那条占位吃掉，否则按返回会出现「按了没反应」
-      try { history.back(); } catch (_) { /* 忽略 */ }
+      // 点关闭键 / 点遮罩：把那条占位吃掉，否则按返回会出现「按了没反应」。
+      // #76：这一下 back 会派发一次 popstate，先认领它，别让四层判断把它当返回。
+      selfBack.arm(location.hash);
+      try {
+        history.back();
+      } catch (_) {
+        selfBack.disarm();
+      }
     }
     state.sidebarOpen = false;
     updateVisibility();
@@ -210,6 +227,9 @@ export function initLayout(deps = {}) {
   // 正常打开，绝不派发 ui:back（派发了会被判成「关掉这篇」，地址栏 replace 回根、
   // 目标篇打不开）。判定读注入的真值（开的是哪篇 / 什么态），理由见 isNoteSwitchOnPopstate。
   window.addEventListener('popstate', () => {
+    // #76：这一下若是刚才那颗关闭键（或遮罩）发起的 back，就不是用户返回——
+    // 直接吞掉，不进下面任何一层判断。认法见 navigation.js 的 createSelfBackGuard。
+    if (selfBack.consume(location.hash)) return;
     if (isNoteSwitchOnPopstate({ openedPath: openedPathOf(), mode: modeOf() }, location.hash)) return;
     // #74：编辑 / 冲突态里侧栏不是「用户刚拉开的那一层」（窄屏锁死、宽屏常驻）。
     // 这一下若照旧当成「收侧栏」再 return，编辑态那一问会被整个吞掉——实测宽屏按返回
@@ -217,7 +237,9 @@ export function initLayout(deps = {}) {
     if (sidebarCountsAsBackLayer({ sidebarOpen: state.sidebarOpen, mode: modeOf() })) {
       closeSidebar({ fromSystemBack: true }); return;
     }
-    const decision = decideBack(state);
+    // #76 顺手：判据读注入的真值，别读本模块那份镜像——它只在地址栏变化时更新，
+    // 「现在是什么态」从来没被同步过（恒为阅读态），照它判必把开着的那篇判成关掉它。
+    const decision = decideBack({ openedPath: openedPathOf(), mode: modeOf() });
     try {
       document.dispatchEvent(new CustomEvent('ui:back', { detail: { decision } }));
     } catch (_) { /* 忽略 */ }

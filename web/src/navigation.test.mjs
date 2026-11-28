@@ -14,7 +14,7 @@ import {
   pushSidebarPlaceholder, popSidebarPlaceholder,
   decideBack, resolveLanding, CLOSE_NOTE_HREF, backDirective,
   indexDirExists, landingProbeFromIndex, isNoteSwitchOnPopstate,
-  isSameEditedNote, sidebarCountsAsBackLayer,
+  isSameEditedNote, sidebarCountsAsBackLayer, createSelfBackGuard,
 } from './navigation.js';
 
 test('三个词各自独立：改一个不串到另两个', () => {
@@ -73,6 +73,28 @@ test('侧栏占位历史：压一条地址栏不变、三种关法各吃掉一�
   assert.equal(s.placeholderDepth, 2);
   popSidebarPlaceholder(s); popSidebarPlaceholder(s);
   assert.equal(s.placeholderDepth, 0);
+});
+
+test('#76 自己发起的回退要认回来：地址栏没变才吞，变了就交回四层判断', () => {
+  const g = createSelfBackGuard();
+  assert.equal(g.consume('#/edit/a.md'), false, '没发起过 back，任何 popstate 都不是自己人');
+
+  g.arm('#/edit/a.md');
+  assert.equal(g.consume('#/edit/a.md'), true, '占位那条地址与下面那条一模一样：认得出，吞掉');
+
+  g.arm('#/edit/a.md');
+  assert.equal(g.consume('#/'), false, '地址栏变了＝退过头了，不能吞——那是用户的真实返回');
+  assert.equal(g.consume('#/'), false, '不肯认领的一次只许漏一次，不许连吞');
+
+  g.arm('#/edit/a.md');
+  g.disarm();
+  assert.equal(g.consume('#/edit/a.md'), false, 'back 没发出去（抛了）就别留着标记误吞下一次');
+
+  // 空状态下侧栏也能开（地址栏是空串或 '#/'）——这时的标记同样要认得出来
+  g.arm('');
+  assert.equal(g.consume(''), true, '空地址栏的占位也是一条占位，别因空串当没标记');
+  g.arm('#/');
+  assert.equal(g.consume('#/'), true);
 });
 
 test('返回四层：侧栏先收 → 冲突退编辑 → 编辑退出 → 关掉这篇 → 没有可退', () => {
