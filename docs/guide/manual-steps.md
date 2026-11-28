@@ -2,10 +2,10 @@
 
 这份只讲**必须你亲手做、脚本代替不了**的事：注册账号、生成令牌。部署怎么做、失败了怎么读，在 [README 的「部署上线」](../../README.md#部署上线cloudflare-workers)——这里不复述，两处副本必然漂移。
 
-**文字为准，图为辅。** 平台一改版截图就过期，所以每一步先写清「认哪几个字样」，图只是帮你对上号。**图还没有**：下面每处的「图 N」是留给截图的位置与要求，补图时把那一小段换成图片。
+**文字为准，图为辅。** 平台一改版截图就过期，所以每一步先写清「认哪几个字样」，图只是帮你对上号。
 
-- **图摄日期**：待补（补图时把这一行改成拍摄日期）
-- **公开仓库**：图里**不得出现账号名 / 组织名 / 仓库名**，令牌值更不能入镜
+- **图摄日期**：2026-11-28（之后的改版若让图和页面对不上，以文字里的字样为准）
+- **公开仓库**：图里不出现账号名 / 组织名 / 仓库名，令牌值一律遮掉
 
 ## 从头到尾的顺序
 
@@ -24,23 +24,19 @@
 
 - 没有账号 → `gitee.com` 注册，邮箱验证。
 - 没有仓库 → **这一步不用手动建**。部署命令带 `--create-repo` 时会替你在自己账号下建私有仓，并放一篇示例笔记（见 README「仓库还没建？」）。
-- 生成令牌 → 登录后点**头像 → 设置 → 安全设置 → 私人令牌 → 生成新令牌**。页面上认「私人令牌」「生成新令牌」这几个字样；菜单改版时按这两个词找。
+- 生成令牌 → 登录后点**头像 → 设置 → 安全设置 → 私人令牌 → 生成新令牌**。页面上认「私人令牌」「生成新令牌」这几个字样；菜单改版时按这两个词找。左边菜单里「安全设置」那一组底下就是「私人令牌」。
 
-**要点什么**：权限只勾 `projects`。别的不用给。
+![私人令牌列表页：右上角橙色的「生成新令牌」](images/01-gitee-token-list.png)
+
+**要点什么**：除了默认已勾上、且灰掉不能取消的 `user_info`，**只再勾一个 `projects`**。别的不用给。
+
+![新建令牌时，除默认的 user_info 外只勾 projects](images/02-gitee-token-scope.png)
 
 **填进去的值从哪来**：提交后**只显示一次**，先粘到记事本。它就是 `server/.dev.vars` 里 `REPO_TOKEN` 的值；同一份文件里还要写 `REPO_PROVIDER = "gitee"`、`REPO_OWNER`（你的 Gitee 用户名）与 `REPO_REPO`（笔记仓库名，**大小写敏感**）。这份文件怎么弄见 README 的「部署上线」。
 
-> **用 GitHub 当笔记仓库的话**：换的是这一步——登录 github.com → Settings → Developer settings → Personal access tokens → **Fine-grained tokens**，只授权那个笔记仓、权限给 `Contents: read and write`，然后照上面填 `REPO_TOKEN`，并把 `REPO_PROVIDER` 写成 `github`。**这一步要梯子**（`github.com` 不挂梯子打不开，而应用运行时不经过它）。截图与逐步演示属 [#37](https://github.com/d1cky1990/GitObsidianLite/issues/37)，图待补。
+> **用 GitHub 当笔记仓库的话**：换的是这一步——登录 github.com → Settings → Developer settings → Personal access tokens → **Fine-grained tokens**，只授权那个笔记仓、权限给 `Contents: read and write`，然后照上面填 `REPO_TOKEN`，并把 `REPO_PROVIDER` 写成 `github`。**这一步要梯子**（`github.com` 不挂梯子打不开，而应用运行时不经过它）。这条路只给文字、不配图——它是旁路，照页面文字点就够了。
 
 **填完怎么验证**：不用自己写请求。部署命令第 3 步会拿这份配置去问对应的平台（四项只读检查，清单见 README 的步骤表）。全过就说明这几项都是对的。
-
-> **图 1**｜`docs/guide/images/01-gitee-token-page.png`
-> 该截哪一屏：私人令牌列表页，能看到「生成新令牌」按钮。
-> 截之前：把已有令牌的备注名与值遮掉；头像、用户名不入镜。
-
-> **图 2**｜`docs/guide/images/02-gitee-token-scope.png`
-> 该截哪一屏：新建令牌时勾选权限的那一屏，只勾了 `projects`。
-> 截之前：确认没有其它勾选项；令牌值此时还没生成，不用担心入镜。
 
 ---
 
@@ -51,25 +47,21 @@
 **在哪做**：
 
 - 没有账号 → `dash.cloudflare.com` 注册、邮箱验证。这一步要能打开这个域名，大陆网络下可能得挂一次梯子。
-- 生成令牌 → 登录后点**头像 → My Profile → API Tokens → Create Token**，模板选 **Edit Cloudflare Workers**，一路 `Continue to summary` → `Create Token`。
+- 生成令牌 → 登录后点**头像 → My Profile**（新版页面叫 **User settings**），左边选 **API credentials → API tokens**，再点右上角 **Create token**。
 
-**要点什么**：模板已经带好了权限，不用自己加。**别用错页面**：`Manage Account` 那一页的是「账号级」令牌，wrangler 用不了它（撞上的样子与出路见 README「已知的坑」第一条）。
+![Cloudflare 的 API 令牌页：右上角那个蓝色按钮就是新建](images/03-cf-api-tokens-page.png)
+
+**要点什么**：模板已经带好了权限，不用自己加——在紧接着的模板列表里选 **Edit Cloudflare Workers**（13 permissions），再滚到底点 `Continue to summary` → `Create token`。
+
+> **别用错页面**：左边往下滚还有一组 **Account settings → Account API tokens**，那一组是「账号级」令牌，`wrangler` 用不了它（撞上的样子与出路见 README「已知的坑」第一条）。认准在 **User settings** 下面的那个 `API tokens`。
+
+![模板列表里选 Edit Cloudflare Workers](images/04-cf-token-template.png)
+
+**过期时间**：留在默认的 `No expiration` 就行——需要时随时能在同一个页面撤掉。
 
 **填进去的值从哪来**：创建完**只显示一次**，先粘到记事本。它不进配置文件，而是本机环境变量 `CLOUDFLARE_API_TOKEN`——怎么设（在哪个终端里设、为什么设完要重开）、设完怎么确认，见 README「部署上线」的前提第 2 条。
 
 **填完怎么验证**：部署命令第 2 步会再查一次，没设或设错就点名，并告诉你回哪个页面重新生成。
-
-> **图 3**｜`docs/guide/images/03-cf-api-tokens-page.png`
-> 该截哪一屏：My Profile → API Tokens 页面，能看到 `Create Token`。
-> 截之前：把已有令牌的名称、账号邮箱遮掉。
-
-> **图 4**｜`docs/guide/images/04-cf-token-template.png`
-> 该截哪一屏：模板列表里 `Edit Cloudflare Workers` 那一行（选中状态）。
-> 截之前：无需处理，但别让账号名出现在左上角。
-
-> **图 5**｜`docs/guide/images/05-cf-token-created.png`
-> 该截哪一屏：令牌创建成功、显示令牌值的那一屏。
-> 截之前：**必须把令牌值遮掉**——这张图会进公开仓库。遮完再截，别截完再打码。
 
 ---
 
@@ -77,14 +69,12 @@
 
 新账号第一次部署时，代码会传上去，却拿不到网址——缺的是一个一次性的名字：子域。它会进网址、全球唯一，所以脚本不替你编。
 
-- 想先设好：控制台 **Workers & Pages → 右栏 Your subdomain → Change**，自己起一个。
+- 想先设好：控制台 **Workers & Pages → 右栏 Account details 里的 Subdomain**（后面跟着一支铅笔），点进去自己起一个。
 - 想等它撞上来：部署命令会停下来，让你加一个参数重跑；参数怎么加照它的原话做（命令本身见 README）。
 
-**怎么验证**：部署结束时打出来的网址形如 `https://<worker 名>.<子域>.workers.dev`，浏览器打得开就是有了。
+![右栏 Account details 里的 Subdomain，点铅笔起名字](images/05-cf-subdomain.png)
 
-> **图 6**｜`docs/guide/images/06-cf-subdomain.png`
-> 该截哪一屏：Workers & Pages 页面右栏 `Your subdomain` 那一段。
-> 截之前：把子域名遮掉——它等于你的网址。
+**怎么验证**：部署结束时打出来的网址形如 `https://<worker 名>.<子域>.workers.dev`，浏览器打得开就是有了。
 
 ---
 
