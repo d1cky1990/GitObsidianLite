@@ -89,6 +89,9 @@ import {
   EDIT_COPY, SAVE_COPY,
 } from './editor-guard.js';
 import { initViewport } from './viewport.js';
+// #79：键盘把编辑框压矮之后，框里的滚动位置不会自己跟着走，光标被裁到框外。
+// 规则（量光标、滚多少、什么情况下不动）全在 caret.js；这里只接线。
+import { followEditorCaret } from './caret.js';
 import { REPO_AUTH_SHORT } from './repo-auth.js';
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
@@ -1441,7 +1444,11 @@ function onTaskClick(line) {
   });
 }
 
+/** #79：编辑框的光标跟随把手。重画会换一个编辑框节点，换之前先把旧的那个摘下来。 */
+let caretFollow = null;
+
 function renderEditor() {
+  if (caretFollow) { caretFollow.disconnect(); caretFollow = null; }
   // #65：动作区落在 #61 骨架层的 #edit-actions（在 #app 之外、节点常驻、随可见
   // 视口移动），不再写进 #app 的 .foot——重画正文永不碰动作区，也不换输入框节点。
   // 冲突逐字比对界面与预览层内部一个字不改，只换落位。
@@ -1498,6 +1505,8 @@ function renderEditor() {
   if (ta) {
     ta.value = state.draft;
     ta.addEventListener('input', () => { state.draft = ta.value; });
+    // #79：框被键盘压矮时不换节点、不改选区，只补一次框内滚动位置（caret.js）。
+    caretFollow = followEditorCaret(ta);
   }
   const eb = document.getElementById('edit-btn');
   if (eb) eb.addEventListener('click', startEdit);
