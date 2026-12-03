@@ -263,7 +263,7 @@ export function initLayout(deps = {}) {
   // 侧栏开着按系统返回：先收侧栏、不动笔记。侧栏没开时把四层决策派发出去，
   // 由 #64/#65 接 ui:back 去真正「关掉这篇 / 退出编辑 / 退回编辑」。
   //
-  // #72：点正文双链换篇时，这个浏览器也会发一次 popstate（脾气写在 README 那条里）。
+  // #72：点正文双链换篇时，这个浏览器也会发一次 popstate（脾气写在 docs/dev.md 那条里）。
   // 先认一下地址栏指的是不是另一篇——是就不当返回：交给 hashchange → navigate()
   // 正常打开，绝不派发 ui:back（派发了会被判成「关掉这篇」，地址栏 replace 回根、
   // 目标篇打不开）。判定读注入的真值（开的是哪篇 / 什么态），理由见 isNoteSwitchOnPopstate。

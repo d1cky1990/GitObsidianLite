@@ -14,7 +14,7 @@
 // 两种话对应的是两种动作：去改配置，还是再试一次。混着说，人就只能瞎猜。
 //
 // 配置只有一处：`server/.dev.vars`（本地开发也读它）。部署令牌不进那个文件——
-// 它只在本机环境变量 `CLOUDFLARE_API_TOKEN` 里，理由见 README「部署上线」。
+// 它只在本机环境变量 `CLOUDFLARE_API_TOKEN` 里，理由见 docs/dev.md「部署」。
 //
 // Workers 没有「建应用」这一步：`wrangler deploy` 第一次跑就把 Worker 建出来。
 // 所以「幂等」在这里的含义是：第二次跑不重复建、变量已存在就改值、构建与上传
