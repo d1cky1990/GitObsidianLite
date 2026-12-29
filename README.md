@@ -34,34 +34,17 @@
 
 ## 怎么用
 
-需要三样东西，前两样**得你本人登录后点网页**——每一步点哪里、要勾什么、值填到哪，见[图文指引](docs/guide/manual-steps.md)：
+第一次部署，从下面两个入口开始。指南会带你从解压源码、准备 Node 22 和两类令牌，一直走到手机读、改、写回笔记；首页不再另列一套步骤。
 
-1. 一个仓库平台账号 + 一个放笔记的仓库（Gitee 或 GitHub）→ 生成一个私人令牌。
-2. 一个 Cloudflare 账号 → 生成一个 **API 令牌**（必须是**用户级**的，在哪生成见指引），设进本机环境变量：在 **cmd** 里 `setx CLOUDFLARE_API_TOKEN "..."`，设完**重开终端**。用 cmd 不用 PowerShell——后者会把命令记进历史文件，令牌跟着落盘。
-3. 一台能跑 Node 22 的机器（构建前端、跑下面那条命令）。
-
-把凭据填进 `server/.dev.vars`（从同目录的示例文件复制），然后：
-
-```sh
-node scripts/deploy.mjs
-```
-
-它会一步一步报进度。哪一步没过就点名缺什么、该去哪补——**没有「强行部署」的开关**，过不去就回头补那一项。凭据只填这一处，本地运行和线上部署读的是同一份。
-
-- 还没有仓库？`node scripts/deploy.mjs --create-repo` 会在你自己的账号下建一个私有仓，并放一篇示例笔记。
-- 想先检查一遍？`node scripts/deploy.mjs --dry-run`：自检、构建、试打包，不上传、不推变量。
-- 想加把锁？`server/.dev.vars` 里设 `APP_PASSWORD`（可选），前端输一次就记住。
-
-跑完它给你一个网址。**手机打开它**：读一篇、改一篇、点一下勾选框——到了这一步才算跑起来，本机跑通只算排错手段。真过不去，看[开发文档](docs/dev.md)的「部署卡住了」。
-
-> **手机上的访问速度**：`*.workers.dev` 的地址在大陆长期不稳，日常打开大概要挂着梯子。这是选这个平台时明确接受的代价，不是配置没调好。
+- **[下载源码 ZIP](https://github.com/d1cky1990/GitObsidianLite/archive/refs/heads/main.zip)**
+- **[打开完整部署指南](docs/guide/full-deployment-guide.md)**
 
 ## 文档在哪
 
 | 想知道 | 去哪看 |
 |---|---|
-| 必须你本人点网页的那几步（注册账号、生成令牌） | [图文指引](docs/guide/manual-steps.md) |
-| 本地怎么跑、怎么测、踩过哪些坑 | [开发文档](docs/dev.md) |
+| 第一次部署，从下载源码到手机验收 | [完整部署指南](docs/guide/full-deployment-guide.md) |
+| 本地怎么跑、怎么测、部署卡住了怎么排查 | [开发文档](docs/dev.md) |
 | 为什么这样设计、接口长什么样、边界在哪 | [方案文档](docs/design/obsidian-mobile-web/spec.md) |
 
 ## 许可证
