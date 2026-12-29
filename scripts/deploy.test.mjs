@@ -10,6 +10,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   parseDevVars,
   isPlaceholder,
@@ -26,8 +31,10 @@ import {
   providerFailureMessage,
   classifyRuntime,
   wranglerFailureStop,
+  cloudflareEnvSetup,
   parseArgs,
   CONFIG_REL,
+  DEPLOY_TOKEN_ENV,
   SAMPLE_NOTE,
   SAMPLE_NOTE_PATH,
 } from './deploy.mjs';
@@ -355,6 +362,30 @@ test('多个账号：让它把账号 ID 设上', () => {
   assert.match(stop.info.hint.join(' '), /CLOUDFLARE_ACCOUNT_ID/);
 });
 
+test('缺令牌、账号级令牌、令牌被拒、多账号与子域账号提示都按系统给做法', () => {
+  const authFailure = { code: 1, out: '', err: 'Authentication error [code: 10000] Invalid API Token' };
+  const multiAccount = { code: 1, out: '', err: 'More than one account available' };
+  const scenarios = [
+    (platform) => cloudflareEnvSetup(DEPLOY_TOKEN_ENV, platform),
+    (platform) => wranglerFailureStop(MEMBERSHIPS_FAILURE, '部署没成', platform).info.hint,
+    (platform) => wranglerFailureStop(authFailure, '部署没成', platform).info.hint,
+    (platform) => wranglerFailureStop(multiAccount, '部署没成', platform).info.hint,
+    (platform) => wranglerFailureStop(SUBDOMAIN_PROMPT, '部署没成', platform).info.hint,
+  ];
+  for (const scenario of scenarios) {
+    const win = scenario('win32').join('\n');
+    assert.match(win, /setx/);
+    assert.match(win, /重开终端/);
+    assert.doesNotMatch(win, /\.zshrc/);
+
+    const mac = scenario('darwin').join('\n');
+    assert.match(mac, /read -s CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/);
+    assert.match(mac, /\.zshrc/);
+    assert.match(mac, /重开终端/);
+    assert.doesNotMatch(mac, /setx|PowerShell/);
+  }
+});
+
 test('连不上：说重跑一次，不让人去改权限', () => {
   const stop = wranglerFailureStop({ code: 1, out: '', err: 'fetch failed\nECONNREFUSED 104.16.0.1:443' }, '部署没成');
   assert.match(stop.info.headline, /没连上 Cloudflare/);
@@ -368,6 +399,210 @@ test('认不出的报错：原样留下最后几行，别自己编原因', () =>
   );
   assert.equal(stop.info.headline, '部署没成');
   assert.ok(stop.info.detail.join(' ').includes('something odd happened'));
+});
+
+/* ---------------- 主流程：干净副本、模拟平台、假命令 ---------------- */
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function fixtureWrite(root, relative, contents) {
+  const target = path.join(root, relative);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, contents);
+  return target;
+}
+
+/**
+ * 真跑 scripts/deploy.mjs，但把所有对外接触面换掉：仓库平台由 --import 的 fetch 桩回答，
+ * npm 由 PATH 最前面的假命令代替，wrangler 也是假命令安装出来的临时脚本。
+ * 因此这里验的是主流程真实接线与顺序，不靠导出 main、也不碰真实账号。
+ */
+function makeFlowFixture(t, provider = 'gitee') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-flow-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  for (const relative of [
+    'scripts/deploy.mjs',
+    'server/package.json',
+    'server/src/env-names.js',
+    'server/src/providers/base.js',
+    'server/src/providers/gitee.js',
+    'server/src/providers/github.js',
+  ]) {
+    const target = path.join(root, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, relative), target);
+  }
+
+  fixtureWrite(root, 'server/.dev.vars', [
+    `REPO_PROVIDER = "${provider}"`,
+    'REPO_TOKEN = "tok1"',
+    'REPO_OWNER = "owner1"',
+    'REPO_REPO = "repo1"',
+    '',
+  ].join('\n'));
+  // 干净源码副本里有 web 目录，只是没有依赖与构建产物；缺目录会让 Windows 把 cwd 错报成 cmd ENOENT。
+  fs.mkdirSync(path.join(root, 'web'), { recursive: true });
+
+  const log = path.join(root, 'commands.log');
+  const mockFetch = fixtureWrite(root, 'mock-fetch.mjs', String.raw`
+    const provider = process.env.DEPLOY_TEST_PROVIDER;
+    const json = (body, status = 200) => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url);
+      const expectedHost = provider === 'gitee' ? 'gitee.com' : 'api.github.com';
+      if (url.hostname !== expectedHost) return json({ message: 'unexpected host' }, 500);
+      const headers = init.headers || {};
+      const authorized = provider === 'gitee'
+        ? url.searchParams.get('access_token') === 'tok1'
+        : headers.Authorization === 'Bearer tok1';
+      if (!authorized) return json({ message: 'bad test auth' }, 401);
+      if (url.pathname === '/api/v5/user' || url.pathname === '/user') return json({ login: 'owner1' });
+      if (url.pathname.includes('/branches/')) return json({ commit: { sha: 'abc1234def' } });
+      if (url.pathname.endsWith('/repos/owner1/repo1')) {
+        return json({
+          private: true,
+          default_branch: provider === 'gitee' ? 'master' : 'main',
+          permission: { push: true },
+          permissions: { push: true },
+        });
+      }
+      return json({ message: 'unexpected path: ' + url.pathname }, 500);
+    };
+  `);
+
+  const fakeNpm = fixtureWrite(root, 'fake-npm.mjs', String.raw`
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const root = process.env.DEPLOY_TEST_ROOT;
+    const area = path.basename(process.cwd());
+    const args = process.argv.slice(2);
+    const operation = area + ':' + (args[0] === 'run' ? args.slice(0, 2).join(' ') : args[0]);
+    fs.appendFileSync(process.env.DEPLOY_TEST_LOG, area + ':' + args.join(' ') + '\n');
+    if (process.env.DEPLOY_TEST_FAIL === operation) {
+      console.error('forced failure: ' + operation);
+      process.exit(1);
+    }
+    const put = (relative, contents) => {
+      const target = path.join(root, relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, contents);
+    };
+    if (area === 'web' && args[0] === 'install') {
+      put('web/node_modules/vite/package.json', '{"name":"vite"}\n');
+    } else if (area === 'web' && args[0] === 'run' && args[1] === 'build') {
+      put('web/dist/index.html', '<h1>test build</h1>\n');
+    } else if (area === 'server' && args[0] === 'install') {
+      put('server/node_modules/wrangler/bin/wrangler.js', [
+        "import fs from 'node:fs';",
+        "fs.appendFileSync(process.env.DEPLOY_TEST_LOG, 'wrangler:' + process.argv.slice(2).join(' ') + '\\n');",
+        "if (process.env.DEPLOY_TEST_FAIL === 'wrangler') { console.error('forced wrangler failure'); process.exit(1); }",
+        "console.log('fake dry-run passed');",
+      ].join('\n'));
+    }
+  `);
+
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(bin, 'npm.cmd'), `@echo off\r\n"${process.execPath}" "${fakeNpm}" %*\r\n`);
+  } else {
+    const executable = path.join(bin, 'npm');
+    fs.writeFileSync(executable, `#!/bin/sh\n"${process.execPath}" "${fakeNpm}" "$@"\n`);
+    fs.chmodSync(executable, 0o755);
+  }
+
+  return { root, bin, log, mockFetch, provider };
+}
+
+function runFlow(fixture, { fail = '', token = 'deploy1' } = {}) {
+  const env = {
+    ...process.env,
+    PATH: `${fixture.bin}${path.delimiter}${process.env.PATH || ''}`,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(fixture.mockFetch).href}`].filter(Boolean).join(' '),
+    DEPLOY_TEST_ROOT: fixture.root,
+    DEPLOY_TEST_LOG: fixture.log,
+    DEPLOY_TEST_PROVIDER: fixture.provider,
+    DEPLOY_TEST_FAIL: fail,
+  };
+  if (token == null) delete env.CLOUDFLARE_API_TOKEN;
+  else env.CLOUDFLARE_API_TOKEN = token;
+  const result = spawnSync(process.execPath, ['scripts/deploy.mjs', '--dry-run'], {
+    cwd: fixture.root,
+    env,
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  if (result.error) throw result.error;
+  const commands = fs.existsSync(fixture.log)
+    ? fs.readFileSync(fixture.log, 'utf8').trim().split(/\r?\n/).filter(Boolean)
+    : [];
+  return { ...result, commands };
+}
+
+function commandKinds(commands) {
+  return commands.map((line) => {
+    if (line.startsWith('web:install')) return 'web:install';
+    if (line.startsWith('web:run build')) return 'web:build';
+    if (line.startsWith('server:install')) return 'server:install';
+    if (line.startsWith('wrangler:deploy --dry-run')) return 'wrangler:dry-run';
+    return line;
+  });
+}
+
+for (const provider of ['gitee', 'github']) {
+  test(`干净副本：${provider} 假平台下依次装前端、构建、装服务端、试打包；重跑不重复安装`, (t) => {
+    const fixture = makeFlowFixture(t, provider);
+    const first = runFlow(fixture);
+    assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+    assert.deepEqual(commandKinds(first.commands), ['web:install', 'web:build', 'server:install', 'wrangler:dry-run']);
+    assert.match(first.stdout, /服务端部署工具 还没装依赖/);
+    assert.match(first.stdout, /打包通过/);
+
+    const second = runFlow(fixture);
+    assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+    assert.deepEqual(commandKinds(second.commands.slice(first.commands.length)), ['web:build', 'wrangler:dry-run']);
+  });
+}
+
+test('服务端安装失败：停在第 5 步，不试打包；修好后可重跑恢复', (t) => {
+  const fixture = makeFlowFixture(t);
+  const failed = runFlow(fixture, { fail: 'server:install' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /第 5 步.*服务端部署工具 装依赖失败/);
+  assert.equal(failed.commands.some((line) => line.startsWith('wrangler:')), false);
+
+  const recovered = runFlow(fixture);
+  assert.equal(recovered.status, 0, `${recovered.stdout}\n${recovered.stderr}`);
+  assert.match(recovered.stdout, /服务端部署工具 还没装依赖/);
+  assert.match(recovered.stdout, /打包通过/);
+});
+
+test('前端构建这个子进程失败：不继续装服务端，也不试打包', (t) => {
+  const fixture = makeFlowFixture(t);
+  const result = runFlow(fixture, { fail: 'web:run build' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /第 4 步.*前端构建失败/);
+  assert.deepEqual(commandKinds(result.commands), ['web:install', 'web:build']);
+});
+
+test('试打包失败：大声停下，不把 dry-run 说成通过', (t) => {
+  const fixture = makeFlowFixture(t);
+  const result = runFlow(fixture, { fail: 'wrangler' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /第 5 步.*打包没过/);
+  assert.doesNotMatch(result.stdout, /✓ 打包通过/);
+});
+
+test('缺部署令牌：在联网与安装之前停下', (t) => {
+  const fixture = makeFlowFixture(t);
+  const result = runFlow(fixture, { token: null });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /第 2 步.*CLOUDFLARE_API_TOKEN/);
+  assert.deepEqual(result.commands, []);
 });
 
 /* ---------------- 示例笔记 ---------------- */

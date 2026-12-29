@@ -1,7 +1,7 @@
 // 一条命令部署到 Cloudflare Workers：`node scripts/deploy.mjs`
 //
-// 把原来散在人手底下的几步压成一条：读配置 → 查部署令牌 → 自检 → 构建前端 →
-// 推变量 → 部署 → 确认。顺序不是随手排的：
+// 把原来散在人手底下的几步压成一条：读配置 → 查部署令牌 → 自检 →
+// 装依赖并构建 → 推变量 → 部署 → 确认。顺序不是随手排的：
 //
 //   · **自检必须在开头。** 它走的是「本机 → 仓库平台（Gitee / GitHub）」这条路，五秒出结果；
 //     放在构建之后才停，就白等几分钟。这也是「失败一律停下」这条能成立的前提。
@@ -69,6 +69,25 @@ const PROVIDER_HTTP = {
 const UA = 'obsidian-mobile-web/1.0 (deploy script)';
 const IS_WIN = process.platform === 'win32';
 const NPM = IS_WIN ? 'npm.cmd' : 'npm';
+
+/**
+ * Cloudflare 的本机环境变量怎么设。所有相关报错共用这一份，免得一处补了 macOS、
+ * 另一处还只剩 setx。macOS 默认是 zsh：先 read -s 读入，值不会留在命令历史里；
+ * printf %q 负责 shell 转义，避免值里的空格或引号把下次打开的终端弄坏。
+ */
+export function cloudflareEnvSetup(name, platform = process.platform) {
+  if (platform === 'win32') {
+    return [
+      `cmd 里设一次：setx ${name} "..."`,
+      '然后重开终端，让环境变量刷新，再跑一次',
+    ];
+  }
+  return [
+    `macOS 终端里执行：read -s ${name}，然后粘贴值并回车（屏幕不显示）`,
+    `再执行：printf '\\nexport ${name}=%q\\n' "$${name}" >> ~/.zshrc`,
+    '然后重开终端，再跑一次（这是 macOS 默认 zsh 的做法）',
+  ];
+}
 
 /** 建仓时放的那篇示例笔记——放仓库根、名字一眼能认出，把各记号演示一遍 */
 export const SAMPLE_NOTE_PATH = '从这里开始.md';
@@ -660,18 +679,18 @@ async function createRepo(values, login) {
 
 /* ---------------- 本地依赖与构建 ---------------- */
 
-function hasModule(dir, name) {
-  return fs.existsSync(path.join(dir, 'node_modules', name, 'package.json'));
-}
-
-/** 装依赖。只在缺的时候跑——第二次之后这一步不会出现 */
-async function ensureDeps(dir, marker, label) {
-  if (hasModule(dir, marker)) return;
-  say(`   ${label} 还没装依赖，先装一次（只有第一次会跑到这里）`);
+/**
+ * 装依赖。只看这一步真正需要的文件：服务端要看 wrangler 的入口，而不只是 package.json，
+ * 这样上次安装半途而废时，重跑会补装，不会被一个残缺的目录骗成「已经装好」。
+ */
+async function ensureDeps(dir, marker, label, { step: stepNumber = 4, entry } = {}) {
+  const required = entry || path.join('node_modules', marker, 'package.json');
+  if (fs.existsSync(path.join(dir, required))) return;
+  say(`   ${label} 还没装依赖，先装一次（只有缺的时候才会跑到这里）`);
   const r = await run(NPM, ['install', '--no-audit', '--no-fund'], { cwd: dir, shell: IS_WIN, echo: true });
   if (r.error) {
     throw new Stop({
-      step: 4,
+      step: stepNumber,
       headline: '找不到 npm',
       detail: [String(r.error.message || r.error)],
       hint: ['需要 Node 22（装完要重开终端，让 PATH 生效）'],
@@ -679,7 +698,7 @@ async function ensureDeps(dir, marker, label) {
   }
   if (r.code !== 0) {
     throw new Stop({
-      step: 4,
+      step: stepNumber,
       headline: `${label} 装依赖失败`,
       detail: ['上面是 npm 最后打印的几行'],
       hint: ['多半是网络，重跑一次；一直不行就进那个目录手动跑 npm install 看完整报错'],
@@ -811,8 +830,8 @@ async function main(argv) {
       detail: ['它只用于从这台机器推代码，不属于应用，所以不进配置文件'],
       hint: [
         '在 Cloudflare 控制台建一个 API 令牌：My Profile → API Tokens → 用 "Edit Cloudflare Workers" 模板',
-        `cmd 里设一次：setx ${DEPLOY_TOKEN_ENV} "..."   —— 然后重开终端，PATH / 环境变量才刷新`,
-        '（用 cmd 而不是 PowerShell：PowerShell 会把命令记进历史文件，令牌跟着落盘）',
+        ...cloudflareEnvSetup(DEPLOY_TOKEN_ENV),
+        ...(IS_WIN ? ['（用 cmd 而不是 PowerShell：PowerShell 会把命令记进历史文件，令牌跟着落盘）'] : []),
       ],
     });
   }
@@ -858,13 +877,15 @@ async function main(argv) {
 
   /* 5 推变量 + 部署 ----------------------------------------------------- */
   step(5);
-  const wrangler = path.join(SERVER_DIR, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+  const wranglerEntry = path.join('node_modules', 'wrangler', 'bin', 'wrangler.js');
+  await ensureDeps(SERVER_DIR, 'wrangler', '服务端部署工具', { step: 5, entry: wranglerEntry });
+  const wrangler = path.join(SERVER_DIR, wranglerEntry);
   if (!fs.existsSync(wrangler)) {
     throw new Stop({
       step: 5,
-      headline: 'server 里没有 wrangler',
-      detail: ['部署靠它，它是项目的开发依赖'],
-      hint: ['cd server && npm install', '（这一步脚本没有替你做，因为部署工具的版本要跟着仓库走）'],
+      headline: '服务端依赖安装结束了，但还是没有 wrangler',
+      detail: ['部署靠这个入口；只出现 node_modules 目录还不算装好'],
+      hint: ['进 server 手动跑 npm install 看完整报错；修好后回到仓库根重跑同一条命令'],
     });
   }
   const wranglerRun = (args, opts = {}) =>
@@ -1024,7 +1045,7 @@ export function needsSubdomain(text) {
  * 这个问题；账号级的必须**额外告诉它账号 ID**。把这两件事混成一句「令牌不对」，
  * 人就会一直在同一个地方重建令牌。
  */
-export function wranglerFailureStop(r, headline) {
+export function wranglerFailureStop(r, headline, platform = process.platform) {
   const text = `${r.err}\n${r.out}`;
   const tail = text.split(/\r?\n/).filter((l) => l.trim()).slice(-8);
 
@@ -1044,7 +1065,8 @@ export function wranglerFailureStop(r, headline) {
         '或者先去控制台设一次：Workers & Pages → 右栏 Your subdomain → Change，然后重跑',
         '也可以手动跑：cd server && npx wrangler subdomain 你的名字',
         '控制台明明看得到子域、它却还在问：多半是令牌指向的账号不对——两个账号各有一份 Workers，地址不互通',
-        '   那种情况设 CLOUDFLARE_ACCOUNT_ID 指向有子域的那个账号，或者换成那个账号的令牌',
+        '那种情况让 CLOUDFLARE_ACCOUNT_ID 指向有子域的那个账号，或者换成那个账号的令牌',
+        ...cloudflareEnvSetup('CLOUDFLARE_ACCOUNT_ID', platform),
       ],
     });
   }
@@ -1056,9 +1078,9 @@ export function wranglerFailureStop(r, headline) {
       headline: `${headline}：这个令牌是「账号级」的，wrangler 没法靠它确认该部署到哪个账号`,
       detail: ['它去问 Cloudflare「我是谁、属于哪个账号」（/memberships），账号级令牌回答不了这个问题'],
       hint: [
-        '最快的解法是把账号也指定上：setx CLOUDFLARE_ACCOUNT_ID "..."（那串在控制台 Workers 概览页右侧，就是建令牌那页上的 Account ID）',
+        '最快的解法是把账号也指定上：Account ID 在控制台 Workers 概览页右侧，就是建令牌那页上的 Account ID',
+        ...cloudflareEnvSetup('CLOUDFLARE_ACCOUNT_ID', platform),
         '另一条路：换成「用户级」令牌——头像 → My Profile → API Tokens，模板 Edit Cloudflare Workers（不是 Manage Account 那一页）',
-        '两个都设好之后，重开终端再跑一次',
       ],
     });
   }
@@ -1071,7 +1093,7 @@ export function wranglerFailureStop(r, headline) {
       hint: [
         '令牌可能建坏了或已被删：去控制台重建一个（模板 Edit Cloudflare Workers）',
         '权限里要有 Workers Scripts : Edit，否则部署这一步一定被拒',
-        '用 setx 覆盖那个环境变量，然后重开终端',
+        ...cloudflareEnvSetup(DEPLOY_TOKEN_ENV, platform),
       ],
     });
   }
@@ -1081,7 +1103,7 @@ export function wranglerFailureStop(r, headline) {
       step: 5,
       headline: `${headline}：这个令牌能进多个账号，wrangler 不知道该用哪个`,
       detail: ['账号 ID 在控制台的 Workers 概览页右侧'],
-      hint: ['setx CLOUDFLARE_ACCOUNT_ID "..."，然后重开终端'],
+      hint: cloudflareEnvSetup('CLOUDFLARE_ACCOUNT_ID', platform),
     });
   }
 
@@ -1106,7 +1128,7 @@ function printHelp() {
   say('');
   say('用法：node scripts/deploy.mjs [--dry-run | --create-repo | --subdomain 名字 | --help]');
   say('');
-  say('  （不带参数）     读配置 → 自检 → 构建前端 → 推变量 → 部署 → 确认线上');
+  say('  （不带参数）     读配置 → 自检 → 装依赖并构建 → 推变量 → 部署 → 确认线上');
   say('  --dry-run       只做到「试打包」为止：不推变量、不上传、不确认');
   say('  --create-repo   仓库不存在时，替你在自己账号下建一个私有仓，并放一篇示例笔记');
   say('  --subdomain X   Cloudflare 账号还没注册 workers.dev 子域时，用这个名字注册（每个账号一次）');
